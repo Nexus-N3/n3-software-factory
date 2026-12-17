@@ -60,7 +60,7 @@ def preview(req):
     for finding in req['selected']:
         print(f"Selected {finding['id']}: {finding['recommendation']} ({', '.join(finding['paths'])})")
     if req['stage'] == 'implementation':
-        print("Approval commissions delivery within the independently reviewed plan and its boundaries.")
+        print("Approval commissions delivery within the accepted plan and its boundaries. Plan assurance: " + req.get("plan_review_disposition", "legacy reviewed plan"))
     print(f"Restrictions: {req['restrictions']}")
     print(f"Request digest: {req['digest']}")
 
@@ -153,7 +153,7 @@ def parser():
         if group == "ops":
             actions += ["help", "review"]
         if group == "activity":
-            actions += ["ask", "direction", "owner-finding", "prepare-git", "commit", "confirm-git-state"]
+            actions += ["ask", "direction", "owner-finding", "prepare-git", "commit", "confirm-git-state", "recover-response", "skip-plan-review"]
         sub.metavar = "{" + ",".join(actions) + "}"
         for action in actions:
             cmd = sub.add_parser(action, aliases=["feedback-disposition"] if action == "feedback-status" else [])
@@ -181,7 +181,7 @@ def parser():
                 cmd.add_argument("--run", required=True, help="exact active invocation identity from progress")
             if action == "confirm-stopped":
                 cmd.add_argument("--reason", required=True)
-            if action == "reconcile":
+            if action in {"reconcile", "recover-response", "skip-plan-review"}:
                 cmd.add_argument("--preview", action="store_true")
                 cmd.add_argument("--digest", help="digest of the inspected repository reconciliation preview")
                 cmd.add_argument("--reason")
@@ -216,8 +216,10 @@ def parser():
                     cmd.add_argument("--author-email", default="")
             if action == "decide":
                 cmd.add_argument("finding")
-                cmd.add_argument("--decision", choices=["approve", "reject", "defer"], required=True)
+                cmd.add_argument("--decision", choices=["approve", "reject", "defer", "accept-risk"], required=True)
                 cmd.add_argument("--reason", default="")
+                cmd.add_argument('--addresses-blocking', action='store_true',
+                                 help='Reject/defer with a rationale addressing blocking consequences within current authority')
             if action in {"feedback", "note", "help", "review"}:
                 key = "--question" if action == "help" else "--text"
                 options = cmd.add_mutually_exclusive_group(required=True)
@@ -386,8 +388,20 @@ def main(argv=None):
                 if not args.reason or not sys.stdin.isatty() or input('Type APPROVE to confirm the repository state and resume planning: ').strip() != 'APPROVE':
                     raise HarnessError('Explicit repository state confirmation and owner reason required')
                 h.reconcile(*key, args.digest, args.reason)
+            elif action in {'recover-response', 'skip-plan-review'}:
+                inspect = h.response_recovery_preview if action == 'recover-response' else h.plan_bypass_preview
+                apply = h.recover_response if action == 'recover-response' else h.bypass_plan_review
+                req = inspect(*key)
+                print(json.dumps(req, indent=2))
+                if args.preview:
+                    return 0
+                if not args.digest or args.digest != req['digest']:
+                    raise HarnessError('Supply the digest of the current inspected decision preview')
+                if not args.reason or not sys.stdin.isatty() or input('Type APPROVE to authorize this recorded decision only: ').strip() != 'APPROVE':
+                    raise HarnessError('Explicit Manager approval and rationale required')
+                apply(*key, args.digest, args.reason)
             elif action == "decide":
-                h.decide(*key, args.finding, args.decision, args.reason)
+                h.decide(*key, args.finding, args.decision, args.reason, addresses_blocking=args.addresses_blocking)
             elif action == "revise":
                 if not args.requirements and not args.document:
                     raise HarnessError('Supply revised requirements or a replacement document')

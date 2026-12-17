@@ -171,7 +171,7 @@ def _tools(prompt):
 
 def native_rpc(binary, overrides, env, cwd, requests):
     """Use native stdio diagnostics only. Never send thread/start or turn/start."""
-    allowed = {'config/read', 'configRequirements/read', 'account/read', 'model/list'}
+    allowed = {'config/read', 'configRequirements/read', 'account/read', 'model/list', 'account/rateLimits/read'}
     if any(method not in allowed for method, _ in requests):
         raise HarnessError('Non-diagnostic native RPC is prohibited')
     with tempfile.TemporaryFile() as errors:

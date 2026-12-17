@@ -97,12 +97,26 @@ def overlaps(a, b):
 
 
 def unresolved(state):
-    return [f for f in state["findings"] if f["status"] == "open" and f["kind"] in BLOCKERS]
+    return [f for f in state["findings"] if f["status"] == "open" and f["kind"] in BLOCKERS
+            and not manager_disposed(f)]
+
+
+def manager_disposed(finding):
+    return (finding['status'] == 'open' and finding['decision'] in {'reject', 'defer', 'accept-risk'}
+            and finding.get('blocking_addressed') is True and bool(finding.get('reason', '').strip()))
+
+
+def plan_accepted(state):
+    """Eligibility includes an explicit bypass; independent assurance stays distinct."""
+    return bool(state.get('plan_reviewed') or (state.get('plan_review_disposition') == 'skipped-by-manager'
+                                              and state.get('plan_binding')))
 
 
 def finding_status(f):
     if f["status"] == "resolved":
         return "resolved"
+    if manager_disposed(f):
+        return 'Manager-disposed (' + f['decision'] + '; not independently resolved)'
     return {"pending": "pending", "approve": "approved", "reject": "rejected", "defer": "deferred"}.get(f["decision"], f["status"])
 
 
@@ -465,8 +479,8 @@ class Harness:
             if native:
                 self._repository_drift(root, s, "Repository changed since the previous stage")
             raise HarnessError("Repository changed since the previous stage; replan after inspecting changes")
-        if stage == "implementation" and not s["plan_reviewed"]:
-            raise HarnessError("Implementation requires an independently reviewed plan")
+        if stage == "implementation" and not plan_accepted(s):
+            raise HarnessError("Implementation requires a reviewed plan or explicit Manager review bypass")
         if stage == "implementation" and s["plan_binding"] != self._plan_binding(s, context):
             raise HarnessError("Plan review inputs changed; replan before implementation")
         if stage == "implementation" and any(f["stage"] == "plan-review" for f in unresolved(s)):
@@ -483,7 +497,7 @@ class Harness:
         allowed = s["scope"] if stage == "implementation" else sorted({path for f in selected for path in f["paths"]}) if stage == "correction" else []
         ordinary = stage == 'correction' and any(direct_correction(f) for f in selected)
         if ordinary:
-            if not s['plan_reviewed'] or s['plan_binding'] != self._plan_binding(s, context):
+            if not plan_accepted(s) or s['plan_binding'] != self._plan_binding(s, context):
                 raise HarnessError('Corrective work requires a current reviewed engineering scope')
             allowed = sorted(set(allowed) | set(s['scope']))
         scope_roots = []
@@ -512,6 +526,8 @@ class Harness:
         documents, visuals, directions, images = self._document_context(root, s, p)
         request = {"activity": [s["project"], s["kind"], s["id"]], "stage": stage, "role": role,
                    "authority": authority, "outputs": outputs, "transitions": transitions, "objective": text,
+                   'plan_review_disposition': s.get('plan_review_disposition',
+                       'independently-reviewed' if s.get('plan_reviewed') else 'pending'),
                    "revision": s["revision"], "approval_version": s.get("approval_version", 0),
                    "process_hash": proc["digest"], "process": proc["texts"],
                    "specialist_instructions": (proc["texts"][f"agents/{role}.md"] if question is None
@@ -590,7 +606,7 @@ class Harness:
                                             if native and authority == "scoped-write" else
                                             "simulated fixture changes within approved paths" if authority == "scoped-write" else
                                             "repository read; Git metadata read-only" if authority == "read-only" else "context only; no repository grant")
-        request["digest"] = digest(request)
+        request['digest'] = digest(request)
         return request
 
     def preview(self, project, kind, activity, backend, *, question=None, budget=None):
@@ -609,8 +625,8 @@ class Harness:
         current = self.validation_options(state)
         if (kind != 'engineering' or state['status'] != 'awaiting'
                 or state['stage'] not in {'implementation', 'independent-review', 'correction', 'acceptance'}
-                or not state.get('plan_reviewed')):
-            raise HarnessError('Validation selection requires an awaiting, independently reviewed engineering activity')
+                or not plan_accepted(state)):
+            raise HarnessError('Validation selection requires an awaiting engineering activity with an accepted plan')
         self._inputs(root, state)
         if current['digest'] != expected_digest:
             raise HarnessError('Validation selection became stale; review current commands and reports')
@@ -625,7 +641,9 @@ class Harness:
         else:
             if set(chosen) - set((reviewed or current['selection'] or {}).get('commands', [])):
                 raise HarnessError('Material validation changes require replan and independent review; commands were not reviewed')
-            source = 'Owner selection from independently reviewed validation'
+            source = ('Owner selection from Manager-accepted validation; independent plan review skipped'
+                      if state.get('plan_review_disposition') == 'skipped-by-manager'
+                      else 'Owner selection from independently reviewed validation')
         record = {'commands': chosen, 'references': current['references'], 'reason': reason,
                   'provenance': source, 'at': now()}
         if legacy_reviewed:
@@ -659,6 +677,7 @@ class Harness:
                                            'failed' if summary['outcome'] == 'failed' else 'completed'),
                       'specialist_outcome': outcome.get('engineering', summary['outcome'] if summary['outcome'] not in {'failed', 'interrupted'} else None),
                       'transport_outcome': outcome.get('transport'),
+                      'controller_outcome': outcome.get('controller'),
                       "requested_model": request.get("model"), "requested_reasoning": request.get("reasoning"),
                       "started": next((e["at"] for e in events if e["action"] == "run-started"), None),
                       "finished": next((e["at"] for e in reversed(events) if e["action"] in {"run-completed", "run-failed"}), None),
@@ -769,6 +788,7 @@ class Harness:
         s["message"] = "Running " + current["role"].replace("-", " ")
         s["native_run"] = native
         s["active_run"] = run_id
+        s.pop('response_recovery_run', None)
         self.event(s, "run-started", run=run_id, stage=current["stage"], provider=backend.name)
         self.save(root, s)
         started = time.monotonic()
@@ -880,6 +900,9 @@ class Harness:
         except (Exception, KeyboardInterrupt) as exc:
             if native:
                 metadata = getattr(backend, 'response_metadata', None)
+                if (failure_kind == 'provider-or-transport' and
+                        (metadata is not None or (getattr(backend, 'execution', None) or {}).get('response_failure'))):
+                    failure_kind = 'invalid-response'
                 transport = run / 'transport'
                 if metadata is not None and not (transport / 'response-diagnostics.json').exists():
                     from .backends import retain_response_failure
@@ -888,11 +911,15 @@ class Harness:
                     observed_after = self._observe_native(run, s, current, backend)
                 execution = getattr(backend, "execution", None) or {}
                 s["reconciliation_required"] = not (
-                    (question is not None or current['authority'] == 'context-only' and execution.get('cleanup_complete')
+                    (question is not None or (current['authority'] == 'context-only'
+                     or failure_kind in {'invalid-response', 'specialist-contract-violation'}) and execution.get('cleanup_complete')
                      or execution.get("process_started") is False)
-                    and observed_after == current["repository_before"])
+                    and observed_after is not None and observed_after == current["repository_before"])
+                if (not s['reconciliation_required'] and question is None
+                        and failure_kind in {'invalid-response', 'specialist-contract-violation'}):
+                    s['response_recovery_run'] = run_id
                 s.pop("process_stop_confirmation", None)
-                if not s["reconciliation_required"]:
+                if not s["reconciliation_required"] and not s.get('response_recovery_run'):
                     s["active_run"] = None
             # Any candidate application journal is kept. Never roll back unknown human work.
             detail = str(exc) or "Execution interrupted"
@@ -980,8 +1007,9 @@ class Harness:
             elapsed = round(max(0, (datetime.fromisoformat(now()) - datetime.fromisoformat(started)).total_seconds()), 3)
         outcome_path = run / 'outcome.json'
         outcome = read_json(outcome_path) if outcome_path.exists() else {}
-        lifecycle = ('running' if state['status'] == 'running' and state.get('active_run') == run_id else
+        lifecycle = (('running' if execution and execution.get('outcome') not in {'starting', None} else 'starting') if state['status'] == 'running' and state.get('active_run') == run_id else
                      'completed' if outcome.get('controller') == 'completed' else
+                     'cancelled' if (execution or {}).get('outcome') == 'cancelled' else
                      'interrupted' if summary and summary['outcome'] == 'interrupted' else
                      'failed' if summary and summary['outcome'] == 'failed' else
                      'completed' if summary else 'interrupted')
@@ -1019,6 +1047,7 @@ class Harness:
         state["status"] = "blocked"
         state["message"] = reason + "; owner reconciliation required"
         state["plan_reviewed"] = False
+        state.pop('plan_review_disposition', None)
         state["plan_binding"] = None
         self.event(state, "repository-drift", reason=reason)
         self.save(root, state)
@@ -1091,6 +1120,117 @@ class Harness:
         preview["digest"] = digest(preview)
         return preview
 
+    def response_recovery_preview(self, project, kind, activity):
+        """Re-establish a stopped, unchanged response failure; never replay output."""
+        root, state = self.state(project, kind, activity)
+        run_id = state.get('response_recovery_run') or state.get('active_run')
+        if state['status'] != 'blocked' or not run_id:
+            raise HarnessError('No rejected response eligible for stage recovery')
+        run = root / 'evidence/runs' / identifier(run_id)
+        req = read_json(safe_path(run, 'request.json'))
+        execution = read_json(safe_path(run, 'execution.json'))
+        outcome = read_json(safe_path(run, 'outcome.json'))
+        evidence = read_json(safe_path(run, 'changes.json'))
+        after = read_json(safe_path(run, 'repository-after.json'))
+        process_path = run / 'transport/process.json'
+        if (process_path.exists() and same_process(read_json(process_path))
+                or not execution.get('cleanup_complete')
+                or outcome.get('controller') not in {'invalid-response', 'specialist-contract-violation'}
+                or req['authority'] not in {'read-only', 'context-only', 'scoped-write'}
+                or req['stage'] != state['stage'] or req['activity'] != [project, kind, activity]
+                or req['digest'] != digest({k: v for k, v in req.items() if k != 'digest'})
+                or not any(d.get('action') == 'approve-run' and d.get('run') == run_id
+                           and d.get('request') == req['digest'] for d in state['decisions'])
+                or not evidence.get('git_unchanged') or evidence.get('changes') != []
+                or after != req['repository_before']):
+            raise HarnessError('Response recovery requires approved provenance, established termination and verified unchanged repository')
+        profile = self.profile(project)
+        repo = None if kind == 'operational-guidance' else codex_repository(profile)
+        observed = direct_snapshot(repo) if repo else {}
+        if observed != after or (repo and str(repo) != req['repo']):
+            raise HarnessError('Repository changed; mandatory repository reconciliation required')
+        self._inputs(root, state)  # Verify retained engineering document hashes.
+        process = load_process(self.process_root, kind)
+        if process['digest'] != state['process_hash'] and plan_accepted(state):
+            raise HarnessError('Reviewed process changed; reassessment required before recovery')
+        preview = {'activity': [project, kind, activity], 'run': run_id, 'stage': state['stage'],
+                   'approval_version': state['approval_version'], 'repository': observed,
+                   'execution': execution, 'request_digest': req['digest'],
+                   'evidence_digest': digest({'outcome': outcome, 'changes': evidence, 'after': after}),
+                   'previous_process': state['process_hash'], 'current_process': process['digest'],
+                   'effect': 'Preserve plan, findings and stage. Adopt the displayed current process. The rejected response stays rejected; a new specialist invocation requires separate approval.'}
+        preview['digest'] = digest(preview)
+        return preview
+
+    def recover_response(self, project, kind, activity, expected_digest, reason):
+        if not reason.strip():
+            raise HarnessError('Manager recovery rationale required')
+        profile = self.profile(project)
+        with self.repository_guard(profile['repo']):
+            preview = self.response_recovery_preview(project, kind, activity)
+            if expected_digest != preview['digest']:
+                raise HarnessError('Response recovery preview became stale')
+            root, state = self.state(project, kind, activity)
+            record = {**preview, 'at': now(), 'reason': reason, 'action': 'recover-response'}
+            write_json(root / ('evidence/response-recovery-' + uid() + '.json'), record)
+            state['decisions'].append(record)
+            state['process_hash'] = preview['current_process']
+            state['reconciliation_required'] = False
+            state['active_run'] = None
+            state.pop('response_recovery_run', None)
+            state.pop('process_stop_confirmation', None)
+            state['status'] = 'awaiting'
+            state['message'] = 'Manager recovered the unchanged stage; new invocation approval required'
+            self.event(state, 'response-recovered', run=preview['run'], reason=reason)
+            self.save(root, state)
+
+    def plan_bypass_preview(self, project, kind, activity):
+        root, state = self.state(project, kind, activity)
+        if (kind != 'engineering' or state['stage'] != 'plan-review' or state['status'] != 'awaiting'
+                or state.get('reconciliation_required') or state.get('git_operation_pending')):
+            raise HarnessError('Plan review bypass requires an awaiting plan review with recovery complete')
+        self._inputs(root, state)
+        if 'implementation-plan.md' not in state['artifacts']:
+            raise HarnessError('Implementation plan required')
+        if any(f['stage'] == 'plan-review' for f in unresolved(state)):
+            raise HarnessError('Outstanding material plan findings prevent bypass; review individual findings first')
+        snapshot = self.repo_state(self.profile(project), kind)
+        if snapshot != state['expected_snapshot']:
+            raise HarnessError('Repository changed; inspect and reconcile before plan acceptance')
+        preview = {'activity': [project, kind, activity], 'approval_version': state['approval_version'],
+                   'plan': state['artifacts']['implementation-plan.md'], 'scope': state['scope'],
+                   'scope_roots': state.get('scope_roots', []), 'adopted_paths': state.get('adopted_paths', []),
+                   'findings': state['findings'], 'direction': state.get('direction', []),
+                   'commands': state.get('proposed_test_commands', []), 'repository': snapshot,
+                   'current_process': load_process(self.process_root, kind)['digest'],
+                   'binding': self._plan_binding(state, self.context(project)),
+                   'effect': 'Independent review skipped by the Manager. Accept this plan and validation proposal; Git preparation and implementation invocation still need separate approval.'}
+        preview['digest'] = digest(preview)
+        return preview
+
+    def bypass_plan_review(self, project, kind, activity, expected_digest, reason):
+        if not reason.strip():
+            raise HarnessError('Manager plan review bypass rationale required')
+        preview = self.plan_bypass_preview(project, kind, activity)
+        if preview['digest'] != expected_digest:
+            raise HarnessError('Plan review bypass preview became stale')
+        root, state = self.state(project, kind, activity)
+        record = {**preview, 'at': now(), 'reason': reason, 'action': 'skip-plan-review', 'status': 'skipped-by-manager'}
+        state['decisions'].append(record)
+        state.setdefault('plan_review_decisions', []).append(record)
+        state['plan_reviewed'] = False
+        state['plan_review_disposition'] = 'skipped-by-manager'
+        state['process_hash'] = preview['current_process']
+        state['plan_binding'] = self._plan_binding(state, self.context(project))
+        references = self.validation_options(state)['references']
+        state['reviewed_validation'] = {'commands': preview['commands'], 'references': references,
+                                      'provenance': 'Manager accepted validation proposal; independent plan review skipped',
+                                      'at': now(), 'reason': reason}
+        state['stage'], state['status'] = 'implementation', 'awaiting'
+        state['message'] = 'Plan accepted; independent plan review skipped by Manager. Prepare Git and approve implementation separately.'
+        self.event(state, 'plan-review-skipped', reason=reason)
+        self.save(root, state)
+
     def reconcile(self, project, kind, activity, expected_digest, reason):
         """Explicit adoption for replanning, never automatic repair or continuation."""
         if not reason.strip():
@@ -1111,6 +1251,7 @@ class Harness:
         state.pop("process_stop_confirmation", None)
         state["active_run"] = None
         state["plan_reviewed"] = False
+        state.pop('plan_review_disposition', None)
         state["plan_binding"] = None
         state["status"] = "blocked"
         self.event(state, "owner-reconciled", reason=reason, snapshot=preview["repository"].get("digest"))
@@ -1124,8 +1265,12 @@ class Harness:
             if f["id"] in existing:
                 raise HarnessError("Finding IDs cannot be reused")
         for fid in result.get("resolved", []):
-            if fid not in existing or existing[fid]["status"] != "open":
-                raise HarnessError("Resolution refers to unknown or closed finding")
+            if fid not in existing:
+                raise HarnessError("Resolution refers to unknown finding")
+            if existing[fid]['status'] == 'resolved':
+                continue  # Historical confirmation must never rewrite the original resolution.
+            if existing[fid]['status'] != 'open':
+                raise HarnessError("Resolution refers to closed finding")
             if stage == "plan-review" and existing[fid]["stage"] != "plan-review":
                 raise HarnessError("Plan review cannot resolve implementation findings")
             manager_direction = (existing[fid].get('origin') == 'Factory Manager' and not existing[fid]['paths']
@@ -1183,7 +1328,7 @@ class Harness:
                     finding['correction_block'] = reason
             s["findings"].append(finding)
         for f in s["findings"]:
-            if f["id"] in result.get("resolved", []):
+            if f["id"] in result.get("resolved", []) and f['status'] != 'resolved':
                 f["status"] = "resolved"
                 f["resolution_run"] = run_id
         for name, content in result["artifacts"].items():
@@ -1199,11 +1344,13 @@ class Harness:
             s['scope_roots'] = result.get('scope_roots', [])
             s['adopted_paths'] = result.get('adopted_paths', [])
             s["plan_reviewed"] = False
+            s.pop('plan_review_disposition', None)
             s.pop('validation_selection', None)
             s.pop('reviewed_validation', None)
             s['proposed_test_commands'] = result.get('proposed_test_commands', [])
         if stage == "plan-review" and result["outcome"] == "ready":
             s["plan_reviewed"] = True
+            s['plan_review_disposition'] = 'independently-reviewed'
             s["plan_binding"] = self._plan_binding(s, req["context"])
             s['reviewed_validation'] = {'commands': result.get('reviewed_test_commands', []),
                 'references': {n: s['artifacts'][n] for n in ('implementation-plan.md', 'plan-review.md')},
@@ -1282,18 +1429,23 @@ class Harness:
             s["stage"] = "acceptance" if s["kind"] == "engineering" else "doc-review"
             s["message"] = "Review inputs changed; fresh independent review required"
 
-    def decide(self, project, kind, activity, fid, decision, reason=""):
+    def decide(self, project, kind, activity, fid, decision, reason="", *, addresses_blocking=False):
         root, s = self.state(project, kind, activity)
         if s["status"] in FINAL | {"paused", "blocked", "awaiting-requirements"}:
             raise HarnessError("Finding decisions require an active review")
-        if decision not in {"approve", "reject", "defer"}:
+        if decision not in {"approve", "reject", "defer", "accept-risk"}:
             raise HarnessError("Invalid decision")
+        if type(addresses_blocking) is not bool or decision == 'approve' and addresses_blocking:
+            raise HarnessError('Only a Manager disposition may address blocking implications')
+        addressed = decision == 'accept-risk' or addresses_blocking
+        if addressed and not reason.strip():
+            raise HarnessError('Addressing blocking implications requires a rationale accepting the consequences within current authority')
         f = next((f for f in s["findings"] if f["id"] == fid and f["status"] == "open"), None)
         if f is None:
             raise HarnessError("No open finding with that ID")
         if decision == "approve" and not correction_available(f):
             raise HarnessError(f.get('correction_block') or "Optional/unrelated work requires separately approved scope")
-        if f["decision"] == decision:
+        if f["decision"] == decision and bool(f.get('blocking_addressed')) == addressed:
             raise HarnessError("This finding decision is already recorded")
         previous = f["decision"]
         if previous != "pending" and not reason.strip():
@@ -1301,10 +1453,25 @@ class Harness:
         f["decided_at"] = now()
         f["decision"] = decision
         f["reason"] = reason
-        s["decisions"].append({"action": "finding", "id": fid, "decision": decision, "previous": previous, "reason": reason, "at": f["decided_at"]})
-        if f["stage"] == "plan-review" and s["plan_reviewed"]:
+        f['blocking_addressed'] = addressed
+        s["decisions"].append({"action": "finding", "id": fid, "decision": decision, "previous": previous,
+                               'blocking_addressed': addressed, "reason": reason, "at": f["decided_at"]})
+        if f["stage"] == "plan-review" and plan_accepted(s):
             s["plan_reviewed"] = False
-            s["message"] = "Plan finding decision changed; replan before implementation"
+            s.pop('plan_review_disposition', None)
+            s['plan_binding'] = None
+            s['stage'], s['status'] = 'plan-review', 'awaiting'
+            s["message"] = "Plan finding decision changed; explicitly accept or review the plan again"
+        # A rejected review can propose planning. A Manager disposition can retain
+        # that same plan, but never resurrect a plan after a replan or a replacing run.
+        last_step = next((e for e in reversed(s['events']) if e['action'] in
+                          {'run-started', 'run-completed', 'replan'} and e.get('stage') != 'clarification'), {})
+        if (f['stage'] == 'plan-review' and manager_disposed(f) and s['stage'] == 'planning'
+                and last_step.get('action') == 'run-completed' and last_step.get('stage') == 'plan-review'
+                and last_step.get('outcome') == 'changes-required'
+                and not any(item['stage'] == 'plan-review' for item in unresolved(s))):
+            s['stage'], s['status'] = 'plan-review', 'awaiting'
+            s['message'] = 'Manager addressed plan findings; explicitly accept the existing plan or commission review'
         self._review_again(s)
         if decision == 'approve' and s.get('purpose') == 'hygiene' and s.get('hygiene_review'):
             s['stage'], s['status'] = 'correction', 'awaiting'
@@ -1353,6 +1520,7 @@ class Harness:
         s["status"] = "awaiting"
         s["process_hash"] = proc["digest"]
         s["plan_reviewed"] = False
+        s.pop('plan_review_disposition', None)
         s["plan_binding"] = None
         if s.get('purpose') != 'hygiene':
             s["scope"] = []
@@ -1435,7 +1603,7 @@ class Harness:
         selected = [f['id'] for f in s['findings'] if active_finding(f)] if hygiene else []
         if category == 'correction' and (s['status'] in {'paused', 'blocked', 'awaiting-requirements'}
                 or s.get('reconciliation_required') or s.get('git_operation_pending')
-                or not (s.get('hygiene_review') and selected if hygiene else s['plan_reviewed'])
+                or not (s.get('hygiene_review') and selected if hygiene else plan_accepted(s))
                 or s['stage'] not in {'implementation', 'independent-review', 'correction', 'acceptance'}):
             raise HarnessError('Select a verified hygiene finding before directing a correction' if hygiene else
                                'Request an ordinary correction once the engineering scope is reviewed and the activity is active')
@@ -1462,6 +1630,7 @@ class Harness:
         direction.append(entry)
         if category == 'scope' and s['status'] != 'awaiting-requirements':
             s['plan_reviewed'], s['plan_binding'] = False, None
+            s.pop('plan_review_disposition', None)
             if not s.get('reconciliation_required'):
                 paused = s['status'] == 'paused'
                 self._reset_plan(s, load_process(self.process_root, kind), s['expected_snapshot'], 'New Manager direction')
@@ -1502,7 +1671,7 @@ class Harness:
         paths = sorted(set(paths))
         if any(not engineering_path(path) for path in paths):
             raise HarnessError('Finding includes an unsafe engineering path')
-        if not paths and s['plan_reviewed'] and not s.get('reconciliation_required'):
+        if not paths and plan_accepted(s) and not s.get('reconciliation_required'):
             finding = self._record_manager_correction(s, evidence, impact, resolution, severity, selected=False)
             self.event(s, 'owner-finding', id=finding['id'], text=evidence)
             self.save(root, s)
@@ -1654,7 +1823,7 @@ class Harness:
                         or not any(active_finding(f) for f in s['findings'])):
                     raise HarnessError('Project preparation requires a selected verified hygiene finding')
                 binding_valid = s['hygiene_review']['context'] == digest(self.context(project))
-            elif s['status'] != 'awaiting' or s['stage'] != 'implementation' or not s['plan_reviewed']:
+            elif s['status'] != 'awaiting' or s['stage'] != 'implementation' or not plan_accepted(s):
                 raise HarnessError('Project preparation requires an independently reviewed engineering plan')
             else:
                 binding_valid = s['plan_binding'] == self._plan_binding(s, self.context(project))

@@ -158,7 +158,7 @@ for (const panel of document.querySelectorAll('[data-progress]')) {
       if (!response.ok) throw new Error('Progress unavailable; retrying.');
       const info = await response.json();
       if (!info || typeof info.status !== 'string') throw new Error('Invalid progress response');
-      if (info.status !== 'running') { location.assign(panel.dataset.progress.replace(/\/progress$/, '')); return; }
+      if (!['running', 'starting'].includes(info.status)) { location.assign(panel.dataset.progress.replace(/\/progress$/, '')); return; }
       const execution = info.execution || {};
       const usage = execution.usage || {};
       const human = value => String(value ?? 'Unknown').replace(/[-_.]/g, ' ');
@@ -178,8 +178,31 @@ for (const panel of document.querySelectorAll('[data-progress]')) {
         if (node) node.textContent = value === '' || value == null ? 'Unknown' : String(value);
       }
       const events = panel.querySelector('[data-execution-events]');
-      if (events) events.textContent = execution.events?.slice(-10).map((event, index) =>
-        (index + 1) + '. ' + human(event.type) + (event.item_type ? ' · ' + human(event.item_type) : '') + ' · +' + formatDuration(event.seconds)).join('\n') || 'No execution events available yet.';
+      if (events) {
+        // Projected events are immutable; reuse their nodes, including open output.
+        const retained = [...events.children];
+        const entries = (execution.events || []).slice(-40).map(event => {
+          const key = JSON.stringify([event.type, event.item_id || '', event.seconds]);
+          const index = retained.findIndex(node => node.dataset.eventKey && JSON.stringify(JSON.parse(node.dataset.eventKey)) === key);
+          if (index >= 0) return retained.splice(index, 1)[0];
+          const li = document.createElement('li');
+          li.dataset.eventKey = key;
+          li.textContent = human(event.type) + (event.item_type ? ' · ' + human(event.item_type) : '') + ' · +' + formatDuration(event.seconds)
+            + (event.exit_code != null ? ' · exit ' + event.exit_code : '')
+            + (event.duration_seconds != null ? ' · duration ' + formatDuration(event.duration_seconds) : '');
+          if (event.command) { const pre = document.createElement('pre'); pre.textContent = event.command; li.append(pre); }
+          if (event.aggregated_output) {
+            const details = document.createElement('details'); const summary = document.createElement('summary');
+            summary.textContent = 'Command output (bounded)'; const pre = document.createElement('pre');
+            pre.textContent = event.aggregated_output; details.append(summary, pre); li.append(details);
+          }
+          return li;
+        });
+        if (!entries.length) { const li = document.createElement('li'); li.textContent = 'No execution events available yet.'; entries.push(li); }
+        if (entries.length !== events.children.length || entries.some((entry, index) => entry !== events.children[index])) {
+          events.replaceChildren(...entries);
+        }
+      }
       const raw = panel.querySelector('[data-execution-raw]');
       if (raw) raw.textContent = JSON.stringify(execution, null, 2);
       const status = panel.querySelector('[data-poll-status]');

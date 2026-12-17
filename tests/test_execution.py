@@ -321,7 +321,7 @@ def test_native_result_contract_references(native):
     advance(h,key,b,1)
     fake.write_text(fake.read_text().replace("'resolved':[]", "'resolved':['UNKNOWN']")
                     .replace('"resolved":[]','"resolved":["UNKNOWN"]'))
-    with pytest.raises(HarnessError,match='unknown or closed'): h.next(*key,b,approve)
+    with pytest.raises(HarnessError,match='unknown finding'): h.next(*key,b,approve)
     assert h.state(*key)[1]['stage']=='plan-review'
 
 

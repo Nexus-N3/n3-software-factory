@@ -76,3 +76,8 @@ button:disabled{opacity:.6;cursor:not-allowed}
 .action-feedback.loading::before { content: ''; display: inline-block; width: .8em; height: .8em; margin-right: .6em; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: factory-loading .8s linear infinite; }
 @keyframes factory-loading { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .action-feedback.loading::before { animation: none; } }
+
+.execution-events { max-height: 32rem; overflow: auto; padding-left: 1.8rem; }
+.execution-events li { margin: .7rem 0; padding: .3rem; border-bottom: 1px solid #d5dde5; }
+.execution-events pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.capacity-summary { font-size: .85rem; }

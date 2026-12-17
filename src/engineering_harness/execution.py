@@ -8,6 +8,7 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import re
 from pathlib import Path
 import selectors
 import signal
@@ -18,6 +19,44 @@ import time
 
 class ExecutionFailure(Exception):
     pass
+
+
+def activity_text(value, limit):
+    """Conservative public projection. Never render raw tool payloads or reasoning."""
+    if not isinstance(value, str):
+        return None
+    sensitive = r'(?i)(authorization|bearer\s|password|passwd|secret|token|api[_-]?key|credential|auth\.json|\.env\b|\.ssh\b|\.aws\b|sk-[a-z0-9]|://[^\s/]+:[^\s/]+@|-----BEGIN .*PRIVATE KEY)'
+    if re.search(sensitive, value):
+        return '[Withheld: potentially sensitive command or output]'
+    value = ''.join(c for c in value if c in '\n\t' or ord(c) >= 32 and ord(c) != 127)
+    return value[:limit] + ('\n[Truncated]' if len(value) > limit else '')
+
+
+def project_event(value, seconds, starts):
+    projected = {'type': value['type'], 'seconds': seconds}
+    item = value.get('item')
+    if not isinstance(item, dict):
+        return projected
+    kind = item.get('type')
+    if kind in {'command_execution', 'file_change', 'agent_message', 'reasoning', 'mcp_tool_call'}:
+        projected['item_type'] = kind
+    if kind == 'command_execution':
+        identity = item.get('id')
+        if isinstance(identity, str) and len(identity) <= 120:
+            projected['item_id'] = identity
+            if value['type'] == 'item.started' and len(starts) < 200:
+                starts[identity] = seconds
+            elif value['type'] == 'item.completed' and identity in starts:
+                projected['duration_seconds'] = round(max(0, seconds - starts.pop(identity)), 3)
+        for field, limit in [('command', 4096), ('aggregated_output', 8192)]:
+            text = activity_text(item.get(field), limit)
+            if text is not None:
+                projected[field] = text
+        if type(item.get('exit_code')) is int:
+            projected['exit_code'] = item['exit_code']
+        if item.get('status') in {'in_progress', 'completed', 'failed', 'declined'}:
+            projected['status'] = item['status']
+    return projected
 
 
 def process_identity(pid):
@@ -126,6 +165,7 @@ def _worker(job_path):
     stderr_hints = b''
     last_message = None
     stderr_tail = b''
+    command_starts = {}
     def publish():
         record['seconds'] = round(time.monotonic() - started, 3)
         _write(destination / 'progress.json', record)
@@ -162,13 +202,10 @@ def _worker(job_path):
             data = item['text'].encode('utf-8')
             last_message = {'text': data[:job['limit']].decode('utf-8', errors='replace'),
                             'byte_length': len(data), 'truncated': len(data) > job['limit']}
-        # Never put message text, commands, reasoning or raw payloads in projections.
-        if kind in allowed and len(record['events']) < 200:
-            projected = {'type': kind, 'seconds': round(time.monotonic() - started, 3)}
-            item = value.get('item')
-            if isinstance(item, dict) and item.get('type') in {'command_execution', 'file_change', 'agent_message', 'reasoning', 'mcp_tool_call'}:
-                projected['item_type'] = item['type']
-            record['events'].append(projected)
+        # Bounded command details only; message/reasoning text remains private.
+        if kind in allowed:
+            record['events'].append(project_event(value, round(time.monotonic() - started, 3), command_starts))
+            record['events'] = record['events'][-200:]
         for key, target in [('model', 'reported_model'), ('reasoning_effort', 'reported_reasoning')]:
             if key in value:
                 if not isinstance(value[key], str) or len(value[key]) > 120:

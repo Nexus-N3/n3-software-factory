@@ -17,21 +17,22 @@
 <div><dt>Execution status</dt><dd data-execution-field="status">{{ info.status|human }}</dd></div>
 <div><dt>Requested model</dt><dd data-execution-field="requested_model">{{ info.requested_model|known }}</dd></div>
 <div><dt>Requested reasoning</dt><dd data-execution-field="requested_reasoning">{{ info.requested_reasoning|known }}</dd></div>
-<div><dt>Reported actual model</dt><dd data-execution-field="reported_model">{{ execution.reported_model|known }}</dd></div>
-<div><dt>Reported actual reasoning</dt><dd data-execution-field="reported_reasoning">{{ execution.reported_reasoning|known }}</dd></div>
+{% if execution.reported_model %}<div><dt>Reported actual model</dt><dd data-execution-field="reported_model">{{ execution.reported_model|known }}</dd></div>{% endif %}
+{% if execution.reported_reasoning %}<div><dt>Reported actual reasoning</dt><dd data-execution-field="reported_reasoning">{{ execution.reported_reasoning|known }}</dd></div>{% endif %}
 <div><dt>Started</dt><dd data-execution-field="started">{{ info.started|when|known }}</dd></div>
-<div><dt>Completed</dt><dd data-execution-field="finished">{{ info.finished|when|known }}</dd></div>
+{% if info.finished %}<div><dt>Completed</dt><dd data-execution-field="finished">{{ info.finished|when|known }}</dd></div>{% endif %}
 <div><dt>Elapsed</dt><dd data-execution-field="elapsed_seconds" data-elapsed data-started="{{ info.started or '' }}">{{ info.elapsed_seconds|duration(info.status=='running') }}</dd></div>
-<div><dt>Input tokens</dt><dd data-execution-field="input_tokens">{{ usage.input_tokens|default(none)|token(info.status=='running') }}</dd></div>
+{% if info.status not in ['running','starting'] %}<div><dt>Input tokens</dt><dd data-execution-field="input_tokens">{{ usage.input_tokens|default(none)|token(info.status=='running') }}</dd></div>
 <div><dt>Cached input tokens</dt><dd data-execution-field="cached_input_tokens">{{ usage.cached_input_tokens|default(none)|token(info.status=='running') }}</dd></div>
 <div><dt>Output tokens</dt><dd data-execution-field="output_tokens">{{ usage.output_tokens|default(none)|token(info.status=='running') }}</dd></div>
 <div><dt>Specialist outcome</dt><dd data-execution-field="specialist_outcome">{{ info.specialist_outcome|human }}</dd></div>
 <div><dt>Transport outcome</dt><dd data-execution-field="outcome">{{ info.transport_outcome|default('Unavailable', true)|human }}</dd></div>
 <div><dt>Failure reason</dt><dd data-execution-field="failure_reason">{{ info.failure_reason or ('None reported' if info.status=='running' or info.status!='blocked' else 'Unknown') }}</dd></div>
 <div><dt>Repository changes</dt><dd data-execution-field="repository_changes">{% if info.changed_paths is defined and info.changed_paths is not none %}{{ info.changed_paths|join(', ') or 'No repository changes recorded' }}{% else %}Verification pending or unavailable{% endif %}</dd></div>
-</dl>
+{% endif %}</dl>
+{% if not execution.reported_model or not execution.reported_reasoning %}<p class="muted">Native execution has not independently reported {{ 'actual model and reasoning' if not execution.reported_model and not execution.reported_reasoning else 'all actual execution settings' }}. Requested settings are authorization inputs.</p>{% endif %}
 <h3>Execution events</h3>
-<pre data-execution-events>{% for event in (execution.events or [])[-10:] %}{{ loop.index }}. {{ event.type|replace('.',' ')|human }}{% if event.item_type %} · {{ event.item_type|human }}{% endif %} · +{{ event.seconds|duration(true) }}{{ '\n' }}{% else %}No execution events available yet.{% endfor %}</pre>
+<ol data-execution-events class="execution-events">{% for event in (execution.events or [])[-40:] %}<li data-event-key="{{ [event.type, event.item_id|default(''), event.seconds]|tojson|forceescape }}"><strong>{{ event.type|replace('.',' ')|human }}{% if event.item_type %} · {{ event.item_type|human }}{% endif %}</strong> · +{{ event.seconds|duration(true) }}{% if event.exit_code is defined %} · exit {{ event.exit_code }}{% endif %}{% if event.duration_seconds is defined %} · duration {{ event.duration_seconds|duration(true) }}{% endif %}{% if event.command %}<pre>{{ event.command }}</pre>{% endif %}{% if event.aggregated_output %}<details><summary>Command output (bounded)</summary><pre>{{ event.aggregated_output }}</pre></details>{% endif %}</li>{% else %}<li>No execution events available yet.</li>{% endfor %}</ol>
 <p data-poll-status role="status"></p>
 <details><summary>Raw execution metadata · technical details</summary><pre data-execution-raw>{{ execution|tojson(indent=2) }}</pre></details>
 {% endmacro %}

@@ -362,10 +362,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const nodes = {};
-const panel = {dataset: {progress: '/stored/progress'}, querySelector: selector => nodes[selector] ||= {textContent: ''}};
+const panel = {dataset: {progress: '/stored/progress'}, querySelector: selector => nodes[selector] ||= {textContent: '', children: [], replaceChildren(...items) {this.children = items;}}};
 const field = name => panel.querySelector('[data-execution-field="' + name + '"]').textContent;
 const pollStatus = () => panel.querySelector('[data-poll-status]').textContent;
-const eventText = () => panel.querySelector('[data-execution-events]').textContent;
+const eventText = () => panel.querySelector('[data-execution-events]').children.map(node => node.textContent).join('\n');
 const timers = [];
 const clocks = [];
 let clockNow = 100000;
@@ -376,7 +376,7 @@ const running = {status: 'running', requested_model: 'requested-model', requeste
   elapsed_seconds: 0, execution: {outcome: 'running', reported_model: null, reported_reasoning: null,
     usage: null, events: Array.from({length: 12}, (_, seconds) => ({type: 'item.completed', seconds}))}};
 vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {
-  document: {querySelector: selector => selector === '[data-progress]' ? panel : null,
+  document: {createElement: tag => ({dataset: {}, textContent: '', children: [], append(...items) {this.children.push(...items);}}), querySelector: selector => selector === '[data-progress]' ? panel : null,
     querySelectorAll: selector => selector === '[data-progress]' ? [panel] : selector === '[data-elapsed]' ? [clock] : []},
   Date: class extends Date {static now() {return clockNow;}},
   setInterval: (callback, delay) => {assert.equal(delay, 1000); clocks.push(callback);},
@@ -405,8 +405,30 @@ async function poll(info) {
   assert.equal(field('elapsed_seconds'), '0s');
   assert.equal(field('status'), 'running');
   assert.equal(field('input_tokens'), 'Pending');
-  assert.equal(eventText().split('\n').length, 10);
-  assert.match(eventText().split('\n')[0], /\+2s/);
+  assert.equal(eventText().split('\n').length, 12);
+  assert.match(eventText().split('\n')[0], /\+0s/);
+
+  const command = {type: 'item.completed', item_id: 'command-1', seconds: 13,
+    command: 'python -m unittest', exit_code: 0, aggregated_output: '<script>literal output</script>'};
+  running.execution.events.push(command);
+  await poll(running);
+  const eventPanel = panel.querySelector('[data-execution-events]');
+  const commandNode = eventPanel.children.at(-1);
+  const output = commandNode.children[1];
+  output.open = true;
+  commandNode.dataset.eventKey = '["item.completed","command-1",13.0]'; // Server JSON numeric spelling.
+  assert.equal(output.children[1].textContent, command.aggregated_output); // Text, never HTML.
+  await poll(running);
+  assert.equal(eventPanel.children.at(-1), commandNode);
+  assert.equal(output.open, true);
+  running.execution.events.push({type: 'turn.started', seconds: 14});
+  await poll(running);
+  assert.equal(eventPanel.children.at(-2), commandNode);
+  assert.equal(output.open, true);
+  assert.match(eventPanel.children.at(-1).textContent, /turn started/);
+  output.open = false;
+  await poll(running);
+  assert.equal(output.open, false);
 
   running.execution.reported_model = 'actual-model';
   running.execution.reported_reasoning = 'medium';
@@ -431,6 +453,9 @@ async function poll(info) {
   await poll(running);
   assert.equal(pollStatus(), '');
   assert.equal(field('reported_reasoning'), 'medium');
+  running.execution.events.push(...Array.from({length: 80}, (_, index) => ({type: 'item.completed', seconds: 15 + index})));
+  await poll(running);
+  assert.equal(eventPanel.children.length, 40);
   await poll({status: 'running', execution: null});
   for (const name of ['requested_model','requested_reasoning','reported_model','reported_reasoning']) assert.equal(field(name), 'Unknown');
   assert.equal(field('elapsed_seconds'), 'Unavailable');
@@ -527,7 +552,8 @@ def test_execution_metrics_and_documents_are_readable(setup, backend):
     assert 'Reported actual model' in primary and 'actual-model' in primary
     assert 'Input tokens' in primary and 'Cached input tokens' in primary and 'Output tokens' in primary
     assert 'data-execution-field="cached_input_tokens">0<' in primary
-    assert 'data-execution-field="reported_reasoning">Unknown<' in primary
+    assert 'data-execution-field="reported_reasoning">Unknown<' not in primary
+    assert 'has not independently reported' in primary
     assert 'data-execution-field="repository_changes">No repository changes recorded<' in primary
     assert 'Turn completed' in primary and 'Raw execution metadata' in html
 

@@ -66,7 +66,7 @@ def test_no_markdown_adoption_or_specialist_self_authorisation(setup):
         h.select_validation(*key, ['unsafe-command'], options['digest'], 'Try to relabel structured plan', legacy_reviewed=True)
 
 
-def test_ready_review_must_assess_exact_proposal(setup):
+def test_ready_review_may_refine_validation_proposal(setup):
     h, _, key = setup
     req = h.preview(*key, ScriptedBackend())
     result = demo_result(req)
@@ -76,8 +76,7 @@ def test_ready_review_must_assess_exact_proposal(setup):
     result = demo_result(req)
     for changed in ([], ['different-command']):
         result['reviewed_test_commands'] = changed
-        with pytest.raises(HarnessError, match='exact proposed'):
-            validate_result(result, req)
+        assert validate_result(result, req)['reviewed_test_commands'] == changed
     schema = CodexBackend.candidate_schema(req)
     assert 'reviewed_test_commands' in schema['required']
 

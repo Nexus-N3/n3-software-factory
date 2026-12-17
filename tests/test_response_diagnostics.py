@@ -60,7 +60,8 @@ def test_failed_response_private_evidence_survives_cleanup(native, statement, ph
     capture = read_json(transport / 'native-diagnostics.json')
     assert capture['final_agent_message']['text'] == 'PRIVATE FINAL MESSAGE'
     assert base64.b64decode(capture['stderr']['base64']) == b'PRIVATE STDERR: final output warning\n'
-    assert state['reconciliation_required'] and state['status'] == 'blocked'
+    assert not state['reconciliation_required'] and state['status'] == 'blocked'
+    assert state['response_recovery_run'] == state['active_run']
     assert not state['artifacts']
     assert read_json(run / 'changes.json')['git_unchanged']
     assert read_json(run / 'execution.json')['response_failure']['phase'] == phase
@@ -162,10 +163,8 @@ def test_explicit_recovery_preserves_original_and_approval(activated, monkeypatc
     assert not h.provider_readiness(*key)['available']
     with pytest.raises(HarnessError):
         h.preview(*key, load_backend('codex'))
-    with pytest.raises(HarnessError, match='reconciliation'):
-        h.replan(*key, 'Cannot bypass owner reconciliation')
-    preview = h.reconciliation_preview(*key)
-    h.reconcile(*key, preview['digest'], 'Owner approves unchanged disposable repository')
+    preview = h.response_recovery_preview(*key)
+    h.recover_response(*key, preview['digest'], 'Owner approves unchanged disposable stage')
     # Recovery grants no execution: every attempt still needs a fresh approval.
     assert h.preview(*key, load_backend('codex'))['stage'] == 'planning'
     fake.write_text(original)
@@ -192,8 +191,8 @@ def test_explicit_recovery_preserves_original_and_approval(activated, monkeypatc
     with pytest.raises(HarnessError, match='Expired/used'):
         call_ui(app, 'approve', {'ticket': token, 'approval': 'APPROVE'}, **params)
     if second_fails:
-        preview = h.reconciliation_preview(*key)
-        h.reconcile(*key, preview['digest'], 'Owner reviews second failure before a separately approved invocation')
+        preview = h.response_recovery_preview(*key)
+        h.recover_response(*key, preview['digest'], 'Owner reviews second failure before a separately approved invocation')
     else:
         h.replan(*key, 'Owner explicitly requests replanning')
     assert h.preview(*key, load_backend('codex'))['stage'] == 'planning'

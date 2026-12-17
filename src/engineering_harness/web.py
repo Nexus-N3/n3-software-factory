@@ -28,7 +28,7 @@ from .documents import encoded_documents
 from .repository import codex_repository
 from .storage import HarnessError, digest, identifier, read_json, read_text, safe_path, sha, uid
 from .workflow import (Harness, GROUPS, FINAL, RESPONSE_DIAGNOSTIC_FILES, active_finding,
-                       correction_decisions_pending, unresolved, finding_status)
+                       correction_decisions_pending, unresolved, finding_status, plan_accepted)
 
 ASSETS = Path(__file__).parent / 'ui'
 MAX_BODY = 25_000_000
@@ -138,7 +138,8 @@ def workflow_progress(state, running=False):
         current = state['status'] not in FINAL and not view['closing'] and state['stage'] == stage
         steps.append({'id': stage, 'title': 'Hygiene assessment' if hygiene and stage == 'independent-review' else stage.replace('-', ' ').capitalize(),
                       'state': 'executed' if run else '', 'current': current,
-                      'detail': ('Last run: ' + run['outcome'].replace('-', ' ')) if run else 'No recorded execution'})
+                      'detail': 'Skipped by Manager' if stage == 'plan-review' and state.get('plan_review_disposition') == 'skipped-by-manager' else
+                                ('Last run: ' + run['outcome'].replace('-', ' ')) if run else 'No recorded execution'})
     closed = state['status'] == 'closed'
     abandoned = state['status'] == 'abandoned'
     steps.append({'id': 'closure', 'title': 'Closure', 'state': 'completed' if closed else 'abandoned' if abandoned else '',
@@ -280,8 +281,9 @@ def create_app(home, process_root, port=8765):
                                  provenance_label=provenance_label, compatibility_label=compatibility_label)
 
     def page(request, template, status=200, **values):
+        from .capacity import status as capacity_status
         return templates.TemplateResponse(request=request, name=template, context={
-            'csrf': capability, 'kinds': KINDS, 'outcomes': OUTCOMES, **values}, status_code=status)
+            'csrf': capability, 'kinds': KINDS, 'outcomes': OUTCOMES, 'capacity': capacity_status(h.home), **values}, status_code=status)
 
     @app.middleware('http')
     async def boundary(request, call_next):
@@ -493,6 +495,19 @@ def create_app(home, process_root, port=8765):
         evidence = h.invocation_history(*key)
         evidence_revisions = {}
         for run in evidence:
+            if 'final-response.bin' in run['diagnostics']:
+                rel = 'evidence/runs/' + run['id'] + '/transport/final-response.bin'
+                doc_id = digest(rel)
+                content = 'Private rejected response. Open this document explicitly to inspect it. It is not an accepted engineering outcome.'
+                if report == doc_id:
+                    with safe_path(root, rel).open('rb') as handle:
+                        data = handle.read(200_001)
+                    content = 'REJECTED SPECIALIST RESPONSE — not accepted or applied. Treat as untrusted diagnostic evidence.\n\n' + data[:200_000].decode('utf-8', errors='replace')
+                    if len(data) > 200_000:
+                        content += '\n[Display truncated at 200,000 bytes; download retained response for inspection]'
+                docs.append({'id': doc_id, 'path': rel, 'name': 'Rejected response · ' + run['id'],
+                             'logical': 'rejected:' + run['id'], 'group': 'Rejected specialist responses',
+                             'sha': sha(content.encode()), 'content': content, 'preformatted': True, 'revision': 1})
             for name, artifact in run['evidence'].items():
                 rel = 'evidence/runs/' + run['id'] + '/' + name
                 content = artifact['text']
@@ -538,6 +553,7 @@ def create_app(home, process_root, port=8765):
         profile = h.profile(project)
         provider = 'codex' if progress.get('provider', '').startswith('codex') or readiness['available'] else 'simulated'
         return page(request, 'activity.html', config=config, effective=effective, readiness=readiness, progress=progress,
+                    startup=worker.get('startup') or {}, accepted_plan=plan_accepted(s),
                     selected_provider=provider, evidence=evidence, recovery=h.recovery_readiness(*key), s=s,
                     url=key_path(key), docs=docs, chosen=chosen, comparison=comparison, diff=diff, snapshot=snapshot,
                     running=running, documents=list(latest.values()), latest=latest, revisions=revisions,
@@ -587,6 +603,13 @@ def create_app(home, process_root, port=8765):
             target = str(codex_repository(h.profile(project))) if project else None
             assess(h.home, target) if target else assess(h.home)
         return RedirectResponse('/settings' + ('?project=' + project if project else ''), 303)
+
+    @app.post('/settings/codex/capacity')
+    def refresh_capacity(request: Request):
+        from .capacity import refresh
+        with h.guard():
+            refresh(h.home)
+        return RedirectResponse('/settings#codex-capacity', 303)
 
     @app.post('/settings/codex/accept')
     def accept_codex(request: Request):
@@ -659,6 +682,7 @@ def create_app(home, process_root, port=8765):
                            'question': question, 'budget': int(f['budget']) if f.get('budget') else None}
                 req = h.preview(*key, load_backend(payload['provider'], overrides=payload['overrides']),
                                 question=question, budget=payload['budget'])
+                payload['startup'] = {k: req[k] for k in ('role', 'stage', 'model', 'reasoning')}
                 binding = req['digest']
             elif action in {'prepare-git', 'commit', 'confirm-git-state'}:
                 payload = {'keep_branch': f.get('keep_branch') == 'yes', 'message': f.get('message', ''),
@@ -667,6 +691,10 @@ def create_app(home, process_root, port=8765):
                 binding = req['digest']
             elif action == 'reconcile':
                 req = h.reconciliation_preview(*key)
+                binding = req['digest']; payload = None
+            elif action in {'recover-response', 'skip-plan-review'}:
+                method = h.response_recovery_preview if action == 'recover-response' else h.plan_bypass_preview
+                req = method(*key)
                 binding = req['digest']; payload = None
             elif action == 'transfer' and kind == 'documentation':
                 payload = json.loads(f.get('mapping',''))
@@ -723,11 +751,13 @@ def create_app(home, process_root, port=8765):
             if not entry or entry[0] != key or busy():
                 raise HarnessError('Expired/used preview or another invocation is active')
             _, action, binding, payload = entry
-            if action == 'reconcile':
+            if action in {'reconcile', 'recover-response', 'skip-plan-review'}:
                 with h.guard():
-                    h.reconcile(*key, binding, f.get('reason', ''))
+                    method = {'reconcile': h.reconcile, 'recover-response': h.recover_response,
+                              'skip-plan-review': h.bypass_plan_review}[action]
+                    method(*key, binding, f.get('reason', ''))
                 return RedirectResponse(url, 303)
-            worker.update(key=key, error=None, error_run=None)
+            worker.update(key=key, error=None, error_run=None, startup=(payload or {}).get('startup'))
             worker['future'] = executor.submit(execute, key, action, binding, payload)
         return RedirectResponse(url, 303)
 
@@ -756,7 +786,8 @@ def create_app(home, process_root, port=8765):
                 h.owner_finding(*key, text, f.get('impact', ''), f.get('resolution', ''),
                                 f.get('paths', '').splitlines(), f.get('severity', 'blocker'))
             elif op == 'decide':
-                h.decide(*key, f.get('finding',''), f.get('decision',''), reason)
+                h.decide(*key, f.get('finding',''), f.get('decision',''), reason,
+                         addresses_blocking=f.get('addresses_blocking') == 'yes')
             elif op == 'validation':
                 h.select_validation(*key, json.loads(f.get('commands', '[]')), f.get('validation_digest', ''),
                                     reason, legacy_reviewed=f.get('legacy_reviewed') == 'yes')
