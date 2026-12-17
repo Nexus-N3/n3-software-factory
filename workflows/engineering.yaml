@@ -1,0 +1,70 @@
+version: 1
+id: engineering
+start: planning
+stages:
+  planning:
+    role: planner
+    outputs:
+    - assessment.md
+    - implementation-plan.md
+    transitions:
+      completed: plan-review
+      needs-clarification: blocked
+    templates:
+    - requirements
+    - implementation-plan
+  plan-review:
+    role: plan-reviewer
+    outputs:
+    - plan-review.md
+    transitions:
+      ready: implementation
+      changes-required: planning
+      needs-clarification: blocked
+    templates:
+    - review-report
+  implementation:
+    role: implementer
+    outputs:
+    - implementation-report.md
+    - validation.md
+    - inspection.md
+    transitions:
+      completed: independent-review
+      incomplete: blocked
+      needs-clarification: blocked
+    templates:
+    - implementation-report
+  independent-review:
+    role: independent-reviewer
+    outputs:
+    - review.md
+    transitions:
+      ready: acceptance
+      changes-required: correction
+      needs-clarification: blocked
+    templates:
+    - review-report
+  correction:
+    role: corrector
+    outputs:
+    - corrections-report.md
+    transitions:
+      completed: acceptance
+      incomplete: blocked
+      needs-clarification: blocked
+    templates:
+    - corrections-report
+  acceptance:
+    role: acceptance-reviewer
+    outputs:
+    - acceptance-review.md
+    - validation.md
+    - inspection.md
+    transitions:
+      ready: ready-to-close
+      changes-required: correction
+      needs-clarification: blocked
+    templates:
+    - review-report
+    - closure-report

@@ -1,0 +1,69 @@
+{% extends 'base.html' %}{% from 'macros.html' import csrf_field %}
+{% block content %}
+<div class="approval-page">
+<div class="eyebrow"><a href="{{ url }}">Back to activity</a> / Approval</div>
+<h1>{{ 'Authorise an explanation' if action=='ask' else 'Review proposed action' }}</h1>
+<div class="panel approval">
+{% if action=='ask' %}
+<h2>{{ req.question.text }}</h2>
+{% if question_label %}<p>{{ question_label }}</p>{% endif %}
+{% if req.question.anchor %}<p>{{ req.question.anchor }}</p>{% endif %}
+<p>Approve one {{ 'simulated ' if req.backend=='simulated' else '' }}read-only explanation for this activity. The answer will appear with the activity.</p>
+{% else %}
+<p class="alert">{% if action in ['run','ask'] %}{% if req.backend=='simulated' %}Simulated specialist invocation.{% else %}Genuine Codex specialist invocation.{% endif %} Approval covers one {{ req.role|human|lower }} run. Progression requires a separate decision.{% else %}Approve this local operation only.{% endif %}</p>
+{% if action=='reconcile' %}
+<h2>Confirm repository state and resume planning</h2>
+<p>This confirmation records the inspected repository state for fresh planning. It does not repair source or accept the engineering result. Independent review and new invocation approvals remain required.</p>
+{% if req.owner_input_changes == [] %}<p>No repository changes observed since the last stopped observation.</p>{% else %}<p>Attribution: {{ req.attribution }}</p>{% endif %}
+<h3>Observed changes since the last stopped observation</h3>
+{% if req.owner_input_changes %}<ul>{% for change in req.owner_input_changes %}<li>{{ change.path }} · {{ change.kind }}</li>{% endfor %}</ul>{% elif req.owner_input_changes is none %}<p>Unknown. The available evidence does not establish authorship.</p>{% else %}<p>None observed.</p>{% endif %}
+<h3>Cumulative repository changes</h3>
+{% if req.cumulative_changes %}<ul>{% for change in req.cumulative_changes %}<li>{{ change.path }} · {{ change.kind }}</li>{% endfor %}</ul>{% else %}<p>No cumulative repository changes observed.</p>{% endif %}
+{% elif action in ['run','ask'] %}<h2>{{ 'Commission a read-only hygiene assessment' if req.purpose=='hygiene' and req.stage=='independent-review' else outcomes.get(req.stage, req.stage|human) }}</h2>
+{% elif action=='prepare-git' %}<h2>Prepare the project for implementation</h2><p>{{ 'Initialise Git on' if req.repository.git_initialised is defined and not req.repository.git_initialised else 'Use' }} <code>{{ req.branch }}</code>. Working files and staged changes are preserved.</p>
+{% elif action=='commit' %}<h2>Commit accepted work locally</h2><p>Branch <code>{{ req.branch }}</code> · {{ req.message }}</p><p>Commit author {{ req.author.name ~ ' <' ~ req.author.email ~ '>' if req.author else 'from repository configuration' }}</p><ul>{% for path in req.paths %}<li><code>{{ path }}</code></li>{% endfor %}</ul><p>Publication and deployment require separate authority.</p>
+{% elif action=='confirm-git-state' %}<h2>Confirm the inspected Git state</h2><p>Branch <code>{{ req.branch or 'not initialised' }}</code> · {{ req.repository.head or 'No commit' }}. This decision records the observed state for the pending operation.</p>{% endif %}
+<dl>
+<dt>Target repository</dt><dd>{{ req.repository.root if action=='reconcile' else req.repo or 'Context only' }}</dd>
+{% if action in ['run','ask'] %}
+{% if action=='ask' %}
+<dt>Question</dt><dd>{{ req.question.text }}</dd>
+{% if req.question.document %}<dt>Document revision</dt><dd>{{ req.question.document }} · {{ req.question.anchor }}</dd>{% endif %}
+<dt>Effect</dt><dd>Read-only explanation. The response is saved with the activity.</dd>
+{% else %}
+<dt>Engineering objective</dt><dd><article class="markdown">{{ req.objective|markdown }}</article></dd>
+{% endif %}
+{% set supplied = req.input_documents + (req.direction | selectattr('documents', 'defined') | map(attribute='documents') | sum(start=[])) %}
+{% if supplied %}<dt>Supplied documents</dt><dd>{% for document in supplied %}<p>{{ document.name }}{% for notice in document.notices %}<small>{{ notice }}</small>{% endfor %}</p>{% endfor %}</dd>{% endif %}
+<dt>Provider</dt><dd>{{ req.backend|provider_label }}</dd>
+<dt>Actual repository authority</dt><dd>{{ req.repository_authority }}</dd>
+<dt>Expected outputs</dt><dd>{{ req.outputs|join(', ') }}</dd>
+{% if req.authority=='scoped-write' %}<dt>Working scope</dt><dd>{{ (req.allowed_paths + req.allowed_roots)|join(', ') or 'None' }}</dd>
+{% if req.adopted_paths %}<dt>Existing work included in the plan</dt><dd>{{ req.adopted_paths|join(', ') }}</dd>{% endif %}{% endif %}
+{% if req.selected %}<dt>Selected corrections</dt><dd>{% for f in req.selected %}{{ f.evidence if f.direct_correction else f.recommendation }}{% if f.correction_risk %}<small>{{ f.correction_risk }}</small>{% endif %}<br>{% endfor %}</dd>{% endif %}
+<dt>Execution limit</dt><dd>{{ req.timeout_seconds }} seconds</dd>
+<dt>Local validation</dt><dd>
+{% if req.allow_local_validation %}<p>Approval covers ordinary local checks and troubleshooting within the specialist’s authority. The Factory reports the checks it actually runs.</p>{% elif not req.test_commands %}<strong>No local validation commands. This invocation does not authorise local validation.</strong>{% endif %}
+{% if req.test_commands %}<details><summary>Reviewed validation commands</summary><ol>{% for command in req.test_commands %}<li><code>{{ command }}</code></li>{% endfor %}</ol></details>{% endif %}
+{% set validation = req.validation_provenance %}
+{% if validation.references %}<details><summary>Validation evidence</summary>
+{% if validation.selection or validation.reviewed %}{% set source = validation.selection or validation.reviewed %}<p>{{ source.provenance }}{% if source.reason %} · {{ source.reason }}{% endif %}</p>{% endif %}
+{% for name, reference in validation.references.items() %}<p>{{ name }} · {{ reference.path }} · SHA-256 <code>{{ reference.sha256 }}</code></p>{% endfor %}</details>{% endif %}
+</dd>
+<dt>Authority limits</dt><dd>External operations, Git changes and changes beyond the reviewed outcome require separate authority.</dd>
+{% elif action=='transfer' %}<dt>New files</dt><dd>{{ req.changes.keys()|join(', ') }}</dd>{% endif %}
+</dl>
+{% endif %}
+{% if action in ['run','ask'] %}<details><summary>Model and execution settings</summary><p>{{ req.model }} · {{ req.selection.provenance.model|provenance_label }}. Reasoning {{ req.reasoning }} · {{ req.selection.provenance.reasoning|provenance_label }}.</p></details>{% endif %}
+<details><summary>Exact approval inputs · technical details</summary><p>Request digest: <code>{{ binding }}</code></p><pre>{{ req|tojson(indent=2) }}</pre></details>
+{% if executable %}
+<form action="{{ url }}/approve" method="post" data-loading="{{ 'Starting invocation…' if action=='run' else 'Recording decision…' }}">{{ csrf_field(csrf) }}<input type="hidden" name="ticket" value="{{ token }}">
+{% if action=='reconcile' %}<label>Repository state confirmation reason<textarea name="reason" required></textarea></label>{% endif %}
+{% if action=='ask' %}<button class="primary" name="approval" value="APPROVE">Approve one explanation</button>
+{% else %}<label>Type APPROVE to authorise this action<input name="approval" autocomplete="off" required pattern="APPROVE"></label>
+<button class="primary">{{ {'reconcile':'Confirm repository state and resume planning','prepare-git':'Authorise local Git preparation','commit':'Authorise local commit','confirm-git-state':'Confirm Git state'}.get(action, 'Approve and run once') }}</button>{% endif %}
+<a class="button" href="{{ url }}">Cancel</a>
+</form>
+{% else %}<p role="alert">Codex is unavailable for this action. Review execution readiness and obtain a new preview when its requirements are met.</p>{% endif %}
+</div></div>
+{% endblock %}

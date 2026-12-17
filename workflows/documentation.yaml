@@ -1,0 +1,37 @@
+version: 1
+id: documentation
+start: draft
+stages:
+  draft:
+    role: documentation-creator
+    outputs:
+    - tutorial.md
+    - example.md
+    - guide.md
+    transitions:
+      completed: doc-review
+      needs-clarification: blocked
+    templates:
+    - requirements
+    - implementation-report
+  doc-review:
+    role: documentation-reviewer
+    outputs:
+    - documentation-review.md
+    transitions:
+      ready: ready-to-close
+      changes-required: doc-revision
+      needs-clarification: blocked
+    templates:
+    - review-report
+  doc-revision:
+    role: documentation-creator
+    outputs:
+    - tutorial.md
+    - example.md
+    - guide.md
+    transitions:
+      completed: doc-review
+      needs-clarification: blocked
+    templates:
+    - corrections-report

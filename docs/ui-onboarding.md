@@ -1,0 +1,140 @@
+# N3 Software Factory — Local UI onboarding
+
+The application supports registered native engineering, documentation and operational guidance alongside disposable simulation. See [the native workflow](onboarding.md#7-restricted-native-workflow) for project preparation, compatibility and approval.
+
+## Documents, correction requests and questions
+
+You can supply Word (.docx), PDF, Markdown, UTF-8 plain text, PNG or JPEG files when registering a project, commissioning work or providing direction. The project and activity show links to the retained originals. The Factory includes extracted text, relevant image attachments and any extraction limits in the specialist context. PDF import requires Poppler utilities (`pdfinfo`, `pdftotext`, `pdftoppm`), Bubblewrap and `prlimit` on the local host. The PDF processor runs without command networking and receives only the supplied PDF. A scanned page can be supplied as an image for specialist interpretation.
+
+Use **Request a correction** for a defect or refinement inside the reviewed outcome. Describe the observable problem and add any supporting documents. Approve the proposed correction invocation separately. The independent reviewer verifies the result. For a separate feature or materially different objective, use **Commission a new activity** in the project or from the related activity. Use **Provide direction** when you explicitly want to reassess the current scope.
+
+Use **Ask the Factory** to enter a question and select a report revision or enter a source or finding reference. Review the short question preview and choose **Approve one explanation**. The latest answer appears on the activity and earlier exchanges stay in its history.
+
+## Install and launch
+
+Follow the isolated Python 3.12 virtual-environment procedure in [Team onboarding](onboarding.md). Install `.[test,ui,ui-test]` during provisioning, then run `python -m pip check` and `python -m pytest`. FastAPI, Uvicorn, Jinja2 and markdown-it-py are optional runtime packages; httpx is used by the existing FastAPI TestClient tests. Starlette 1.10 emits a dependency deprecation warning for its httpx fallback; this warning is retained rather than changing the test client or adding a new dependency during this refinement. Do not inherit system packages or download packages during verification. CLI-only installs do not need UI packages; skipped UI tests do not establish UI acceptance.
+
+Use a new disposable fixture as described in the main onboarding guide:
+
+```bash
+export DEMO_ROOT=$(mktemp -d)
+export HARNESS_HOME="$DEMO_ROOT/workspace"
+python examples/create_fixture.py "$DEMO_ROOT/target"
+harness project register demo --repo "$DEMO_ROOT/target" --fixture
+harness ui
+```
+
+Open `http://127.0.0.1:8765/` in your browser. The service listens only on that loopback address, not your LAN. For a different port, use `harness ui --port 8766` and the corresponding exact numeric loopback URL. Do not proxy or expose this application remotely. Only one local operator is supported. Stop with Ctrl+C in the terminal; an approved simulated invocation is allowed to finish on graceful shutdown. Use only the supported cancellation control when available; never assume a cancellation request establishes termination. After an interruption use the explicit recovery control and inspect the evidence before resuming; there is no automatic retry or rollback. The simulated provider has no live subprocess or cancellation feature. Registered engineering, documentation and operational guidance activities use the gated native provider and its cancellation and recovery controls.
+
+## Walkthrough
+
+1. Open Dashboard. Confirm the project, status counts, attention items and recent recorded events. Use **Register project** near the top to open the registration modal if needed. The disposable marker and copyable fixture setup command are described there and in Team onboarding. Select `demo`, then **Start activity** to open the creation modal. Supply an activity name and stable identifier. Create an engineering activity with the Markdown from `examples/requirements.md` (paste or use the local file picker). Select the new activity.
+2. Select **Preview next action**. Inspect the role, access, source snapshot, scope, restrictions and exact inputs. Type `APPROVE` and submit. This runs exactly one simulated stage. The report and history update; the next stage remains unapproved.
+3. Select the implementation plan in Documents. Add a section reference and comment. Feedback on the plan returns the activity to planning. Review a new preview and approve planning separately. The original report remains available. Compare the revisions and record a feedback status with a reason if appropriate. Simulated responses acknowledge comments but do not perform actual analysis.
+4. Approve the plan review, implementation and independent review individually. Choose **Approve correction** for the synthetic regression DEMO-01 and **Defer finding** for the optional DEMO-02, then separately approve corrections and acceptance. Confirm the closure decision. These are fixture edits only.
+5. Create a documentation activity from `examples/documentation.md`; approve the draft and review separately, inspect the reports and close. Optionally preview a transfer of an accepted Markdown guide into a new path in the disposable fixture, then explicitly approve it.
+6. Register a context-only project (blank repository path), create an operational-guidance activity from `examples/operations.md`, approve guide generation, record a redacted fictional blocked step, request assistance and approve its invocation. Record human-reported closure without claiming external success.
+7. In another terminal using the same workspace, run `harness recent`, `harness project status demo`, and `harness activity status demo ACTIVITY`. Confirm records and comments are shared. If a simulated invocation holds the controller lock, CLI mutations are refused; retry after it finishes.
+8. Check the dashboard and document reader on your desktop and a narrower viewport, navigate with the keyboard, and verify focus, contrast and controls. The owner's original `Nexus_icon_light_and_blue.png` is bundled locally for the header and favicon. Confirm proportional logo sizing, header wrapping and favicon display before visual branding acceptance.
+
+Only redacted requirements and observations belong in the workspace; the interface has no automatic secret detection. Never submit credentials or real private infrastructure configuration. Activity records remain local. The UI does not serve arbitrary workspace files. Exact approval inputs intentionally include the supplied project context and reports; inspect them only in your own local session. The loopback/session controls do not protect against malicious processes running as your OS user. The controller performs explicitly approved local Git preparation and commits. Remote and deployment operations require separate authority.
+
+## Workspace navigation and decisions
+
+The document navigation groups logical documents by engineering stage, opens their latest revisions and shows each document once. The latest generated report is selected after a completed invocation. Choose a previous revision in the viewer; comparison offers revisions of the same document. Hashes, identifiers and storage paths are under Technical details.
+
+The sticky action bar keeps the current action and **More actions** accessible when reading long reports. Actions needing input open a modal: revision requests, requirements revisions, pause/resume, closure and abandonment. An agent still requires the separate approval preview and explicit `APPROVE` every time. New input invalidates outstanding previews.
+
+Planners propose maintained local checks for independent review. An approved native invocation can investigate, troubleshoot and rerun ordinary local checks within its authority and budget. Use **Local validation** to record any explicit exclusions, including `[]` to exclude all. A material change of validation approach requires fresh planning and review. **Try it** provides runnable instructions, actual results and limitations. Simulation supplies demonstration reports.
+
+For retained plans created before structured proposals existed, the same section offers an explicit owner declaration that the entered commands were already assessed in the cited plan and independent review. Verify both reports, enter the exact command strings as a JSON array, check the declaration and record a reason. Saving appends evidence and invalidates earlier previews; it preserves the existing stage and reports. This does not substitute for review of a new validation approach. CLI parity: `harness activity validation PROJECT ACTIVITY` displays commands, references and a digest; supply `--commands '["exact reviewed command"]' --digest DIGEST --reason 'review evidence'`, adding `--legacy-reviewed` only for that legacy declaration. Obtain a fresh `next --preview` and approve the invocation separately.
+
+POST actions show a loading message and indicator immediately and prevent duplicate submission. A failed request retains entered values, shows the error and restores available controls. A connection error can leave the result uncertain: inspect activity state before submitting again. Monitoring and cancellation keep their existing independent controls; no failed action automatically retries. Latest execution status describes that invocation, while the activity stage/status describes the workflow. Active elapsed times use whole seconds; missing active usage is Pending, completed missing usage is Unavailable, and reported zero remains zero. Raw evidence stays in technical details.
+
+The right panel has **Findings** and **Feedback** tabs. Feedback includes all revisions of the selected document and links to the original revision. Submitted finding forms become decision summaries; use **Change decision** where permitted, with a reason. Deferred and resolved findings retain evidence and impact. Deferred mandatory blockers still prevent closure.
+
+You can read documents and add feedback while paused. New feedback after final engineering/documentation review preserves the pause but requires a fresh review when resumed; the previous acceptance cannot be used to close. Reopening feedback has the same effect. Marking already-reviewed feedback resolved or deferred records an administrative acknowledgement, without requiring another review. It cannot cancel a review already pending or bypass a mandatory finding. Use new feedback or reopen a concern for a substantive acceptance issue; a status-change reason is an audit explanation. Every status change still invalidates outstanding previews. Each agent invocation continues to require explicit approval.
+
+Documentation transfer previews bind the activity version and the accepted document/closure identities as well as the repository, changes and snapshot. After replanning or renewed acceptance, obtain a new preview even if the document text is identical. Owner closure revisions follow recorded closure chronology, and Latest uses the current artifact reference; older reports remain selectable.
+
+**Activity history** expands a single timeline of runs, approvals, feedback, revision reasons and owner decisions. Dashboard recent activity is limited to five events. **History** opens a paginated cross-project history with project, activity, UTC date and event filters; project/activity registers also paginate. Legacy activities use their identifier when no separate name was recorded.
+
+The dashboard's bounded attention list includes running activities first, followed by blocked work and owner decisions. Within a status it shows the oldest recorded waiting timestamp first; running work uses its recorded start time. Use the activity register and filters for the full list.
+
+The simulated walkthrough covers documentation drafting, review and transfer and includes fictional operational instructions. Use the native workflow and the practical scenarios in the realignment report to evaluate genuine engineering outcomes.
+
+## B3 Settings, invocations and recovery
+
+Open **Settings** from the existing navigation. Select factory model/effort and
+optional specialist defaults, or explicitly inherit either factory field. The page
+shows effective values, per-field provenance, catalog provenance and settings
+revision. Select **Save settings explicitly**. A stale revision or invalid stored
+choice produces a visible error; reload and inspect before saving again. There is
+no automatic model substitution or stored-choice migration. Bundled support does
+not establish authenticated account availability. The initial setting remains
+`gpt-6.1-sol` / `medium`; `ultra` is not admitted.
+
+The existing next-action bar now offers the provider and an expandable invocation
+configuration control. Inherited effective values and provenance remain visible;
+overrides apply to one invocation. Select **Preview next action** after choosing.
+A new configuration preview invalidates the older run ticket. The preview shows
+the engineering objective, specialist/stage, provider, requested model/effort,
+repository authority, approved engineering scope/findings, verification resources
+and limits. Complete bound inputs remain under **Exact approval inputs**. Approve
+once with `APPROVE`; the worker uses the ticket's exact provider/overrides.
+
+Simulation provides synthetic evidence. Codex requires explicit invocation approval and compatible authority. Repository
+eligibility and compatibility errors remain controller-enforced. **Execution
+readiness** explains installed compatibility, workflow admission and applicable target write verification. Current compatible activities can obtain a single executable approval after readiness and effective policy checks. Account/model execution and specialist competence remain subject to separate operational acceptance. Readiness/settings inspection starts no specialist invocation.
+
+Documentation uses read-only target authority through draft, independent review and selected revision. Operational guide, assistance and guide review use supplied context with no repository/dependency grants, shell tools or command networking. Humans execute external guide commands and submit observations through the existing controls. The same paths support context-only projects without a repository. See [native documentation and guidance](onboarding.md#native-documentation-and-operational-guidance) for CLI equivalents and acceptance prerequisites.
+
+While running, monitoring displays the specialist/stage, provider, requested
+configuration, start time, elapsed duration, execution state, sanitised bounded
+event types and available token usage. Local polling stays readable while the
+controller guard is held. There is no percentage estimate. A not-yet-ready
+supervisor is reported explicitly. A supported **Request cancellation** includes
+the exact active invocation and existing session/CSRF controls. The response means
+requested, not terminated. Inspect the terminal outcome and required recovery.
+
+Ordinary successful runs continue with the existing next-stage approval. A failed
+unchanged deterministic no-start run permits explicit resume and a fresh approval.
+Other failures/drift may require **Repository recovery**. Known cleanup goes
+straight to **Preview repository reconciliation**. Review observed/cumulative
+changes and provenance, supply a reason, then separately type `APPROVE` to adopt
+that repository state for new planning. All review/approval gates remain.
+
+Unknown termination first explains that source inspection is not yet permitted.
+Verify all invocation processes stopped yourself; type `STOPPED` with a reason to
+record that statement only. It binds the displayed invocation and execution
+evidence. Then obtain the repository preview and separately approve adoption with
+another reason. Changed execution evidence, a live supervisor or changed source
+invalidates the applicable action. Resume/replan cannot bypass reconciliation.
+The factory never automatically repairs or discards repository changes.
+
+The document sidebar's collapsed **Execution evidence** opens allowlisted stored
+execution, outcome, changes, repository source hashes, structured result and diff
+artifacts in the central viewer. Evidence is escaped plain text and limited to
+200,000 characters per artifact with truncation marked; no arbitrary-file route
+exists. Report revision navigation, findings and report feedback remain intact.
+**Invocation evidence** expands summaries plus full approval/configuration inputs.
+Requested and reported actual configuration remain distinct; absent values remain
+unknown. Latest execution details and activity history stay collapsed outside a
+running invocation so engineering reports and owner decisions remain primary.
+
+Full browser/HTTP acceptance remains a normal-terminal owner check where the
+restricted runner stalls. Run the existing `python -m pytest -q` without changing
+security settings or dependencies. The implementation report lists supported
+verification separately from that outstanding acceptance.
+
+## Owner work and current interface
+
+Unrelated protected owner work may remain in the repository during engineering. Relevant owner paths can be included through reviewed adoption. Unexpected drift remains blocking; existing native write-profile compatibility and exact invocation approvals remain mandatory. See the [refinement report](reviews_and_reports/2026-12-16-protected-owner-work-and-ui-refinement-report.md) for verification and remaining readiness requirements.
+
+The provider selection is remembered per activity in this browser's local storage. Returning, refreshing or cancelling a preview preserves it. If Codex becomes unavailable it stays selected, with the blocker and owner action shown; it does not fall back to simulation. With browser storage unavailable, the page starts from the last recorded invocation's provider. A browser preference never authorises execution.
+
+Approval objectives render as safe Markdown. Model/reasoning provenance identifies factory defaults, specialist defaults or this invocation. Exact bound inputs and digests remain in technical details. Repository recovery is presented as **Review repository state**, then **Confirm repository state and resume planning**; this still performs the existing reconciliation and replan, with explicit approval. An empty observation is labelled as no observed changes.
+
+Settings show the Codex version, compatibility status, latest assessment summary, last owner acceptance and required action. Individual checks, evidence and limitations are collapsed by default. **Awaiting approval** is a display label; compatibility acceptance behaviour is unchanged.
+
+Execution shows readable status, model/reasoning, times, tokens, events, failures and repository change summaries. Missing metadata stays unknown. Raw evidence and downloads remain in technical details and invocation history. A repository diff against HEAD may include pre-existing owner changes; changes.json records invocation/activity deltas and owner-input attribution. Live polling, elapsed time, cancellation and terminal refresh retain their existing controls.

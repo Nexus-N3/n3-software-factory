@@ -1,0 +1,8 @@
+{% extends 'base.html' %}{% from 'macros.html' import history, pager %}{% block content %}
+<div class="eyebrow">Factory / History</div><h1>Factory history</h1><p>Recorded activity across projects. Dates use the recorded UTC date.</p>
+<section class="panel"><form method="get" class="filters">
+<label>Project<select name="project"><option value="">All projects</option>{% for p in projects %}<option value="{{ p.id }}" {% if selected[0]==p.id %}selected{% endif %}>{{ p.id }}</option>{% endfor %}</select></label>
+<label>Activity<select name="activity"><option value="">All activities</option>{% for a in activities %}<option {% if selected[1]==a %}selected{% endif %}>{{ a }}</option>{% endfor %}</select></label>
+<label>Event<select name="event"><option value="">All events</option>{% for e in event_types %}<option value="{{ e }}" {% if selected[2]==e %}selected{% endif %}>{{ e|replace('disposition','status')|replace('-',' ') }}</option>{% endfor %}</select></label>
+<label>From<input type="date" name="start" value="{{ selected[3] }}"></label><label>Through<input type="date" name="end" value="{{ selected[4] }}"></label><button>Filter</button><a href="/history">Clear</a></form>
+{{ history(events) }}{{ pager(request, number, pages) }}</section>{% endblock %}

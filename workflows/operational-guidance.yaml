@@ -1,0 +1,32 @@
+version: 1
+id: operational-guidance
+start: guide
+stages:
+  guide:
+    role: operational-assistant
+    outputs:
+    - guide.md
+    transitions:
+      completed: human-action
+      needs-clarification: blocked
+    templates:
+    - operational-guide
+  assistance:
+    role: operational-assistant
+    outputs:
+    - assistance.md
+    transitions:
+      completed: human-action
+      needs-clarification: blocked
+    templates:
+    - operational-guide
+  guide-review:
+    role: documentation-reviewer
+    outputs:
+    - guide-review.md
+    transitions:
+      ready: human-action
+      changes-required: human-action
+      needs-clarification: blocked
+    templates:
+    - review-report

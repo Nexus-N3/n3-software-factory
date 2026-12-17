@@ -1,0 +1,207 @@
+{% extends 'base.html' %}
+{% from 'macros.html' import badge, csrf_field, execution_metrics, document_picker, document_list %}
+{% set labels = {'replan':'Request revision / replan', 'revise':'Revise requirements', 'pause':'Pause activity', 'resume':'Resume activity', 'close':'Accept and close', 'abandon':'Abandon activity', 'proceed':'Decline optional work', 'note':'Record observation', 'help':'Request assistance', 'review':'Request guide review', 'transfer':'Transfer accepted documentation'} %}
+{% block content %}
+{% set view = s|activity_presentation(running) %}
+{% set hygiene = s.purpose == 'hygiene' %}
+<div class="eyebrow"><a href="/">Projects</a> / <a href="/projects/{{ s.project }}">{{ s.project }}</a> / {{ 'Codebase hygiene review' if hygiene else kinds[s.kind] }}</div>
+<div class="heading"><div><h1>{{ s.display_name|default(s.id, true) }}</h1><p>{{ s.message }}</p></div><div><span class="mode" data-provider-mode>LOCAL · {{ 'CODEX' if selected_provider|default('simulated')=='codex' else 'SIMULATED' }}</span> {{ badge(view.status, view.label) }}</div></div>
+{% if view.notice %}<p class="alert">{{ view.notice }}</p>{% endif %}
+{% if s.status=='awaiting' and s.stage in outcomes %}<p><strong>Next decision</strong> · {{ 'Commission a read-only hygiene assessment' if hygiene and s.stage=='independent-review' else outcomes[s.stage] }}</p>{% endif %}
+{% if worker_error %}<p class="alert" role="alert">{{ worker_error }}</p>{% endif %}
+{% if running and s.status!='running' %}<span data-refresh="true"></span>{% endif %}
+{% if running %}<p class="alert" role="status">Approved invocation in progress. This page refreshes while it runs; no next stage launches automatically.</p>{% endif %}
+<ol class="progress" aria-label="Workflow stages">{% for step in s|workflow_progress(running) %}<li data-stage="{{ step.id }}" class="{{ step.state }}{% if step.current %} current{% endif %}"{% if step.current %} aria-current="step"{% endif %}>{{ step.title }}<small>{{ step.detail }}</small></li>{% endfor %}</ol>
+{% set can_configure = not running and s.status=='awaiting' and not (s.stage in ['correction','doc-revision'] and not correction_selected) %}
+<div class="action-bar{% if can_configure %} has-invocation{% endif %}">
+<div class="action-stage" role="group" aria-label="Execution stage and activity status">
+<strong>{{ view.label }}</strong><span>{{ view.stage_label }}: {{ s.stage|replace('-',' ') }}</span>
+</div>
+{% if can_configure %}
+<form id="invocation-preview" class="invocation-controls" aria-label="Provider and invocation configuration" method="post" action="{{ url }}/preview">{{ csrf_field(csrf) }}
+<label>Provider<select name="provider" data-provider-key="{{ url }}" data-codex-available="{{ 'true' if readiness.available else 'false' }}"><option value="simulated" {% if selected_provider|default('simulated')=='simulated' %}selected{% endif %}>Simulated · available</option><option value="codex" {% if selected_provider|default('simulated')=='codex' %}selected{% endif %}>Codex · {{ 'specialist available' if readiness.available else 'unavailable for this activity/stage' }}</option></select><small data-provider-status {% if selected_provider|default('simulated')!='codex' or readiness.available %}hidden{% endif %}>Codex is unavailable: {{ readiness.reasons|join(' ') }} Review execution readiness and <a href="/settings">Settings</a>; complete the reported owner action, then request a new preview.</small></label>
+<details class="invocation-config">
+<summary><span class="action-field-label">Invocation settings</span><span class="invocation-effective">{{ effective.model }} / {{ effective.reasoning }}</span></summary>
+<div class="invocation-options">
+<p>Overrides apply once. Saved defaults stay unchanged.</p>
+<div class="invocation-fields">
+<label>Model override<select name="model"><option value="">Inherit effective model</option>{% for model in config.catalog %}<option>{{ model }}</option>{% endfor %}</select><small>Model default: {{ effective.provenance.model|provenance_label }}.</small></label>
+<label>Reasoning override<select name="reasoning"><option value="">Inherit effective reasoning</option>{% for effort in config.catalog[effective.model] %}<option>{{ effort }}</option>{% endfor %}</select><small>Reasoning default: {{ effective.provenance.reasoning|provenance_label }}.</small></label>
+<label>Time limit<select name="budget"><option value="">Use the stage default</option><option value="120">2 minutes</option><option value="300">5 minutes</option><option value="600">10 minutes</option><option value="1200">20 minutes</option></select></label>
+</div>
+</div>
+</details>
+</form>
+{% endif %}
+<div class="activity-actions" role="group" aria-label="Activity actions and history">
+{% if not running %}
+{% if s.status=='awaiting' and s.stage in ['correction','doc-revision'] and not correction_selected %}
+{% if 'proceed' in controls %}<button class="primary" data-dialog="control-proceed">Decline optional work</button>{% else %}<a class="button primary" href="#findings-panel" data-tab-target="findings-panel">Review finding decisions</a>{% endif %}
+{% elif s.status=='awaiting' %}
+<button class="primary" type="submit" form="invocation-preview" data-provider-submit {% if selected_provider|default('simulated')=='codex' and not readiness.available %}disabled{% endif %}>Preview next action</button>
+{% elif s.status=='awaiting-requirements' %}
+<form method="post" action="{{ url }}/action">{{ csrf_field(csrf) }}<button name="action" value="seal">Seal local requirements</button></form>
+{% elif s.status=='running' %}
+<form method="post" action="{{ url }}/action">{{ csrf_field(csrf) }}<button name="action" value="recover">Check interrupted run</button></form>
+{% elif 'close' in controls %}<button class="primary" data-dialog="control-close">Accept and close</button>
+{% elif 'resume' in controls %}<button class="primary" data-dialog="control-resume">Resume activity</button>
+{% endif %}
+{% endif %}
+<div class="activity-secondary">
+{% if controls %}<details class="more-actions"><summary>More actions</summary><div class="menu">{% for op in controls %}<button data-dialog="control-{{ op }}">{{ labels[op] }}</button>{% endfor %}</div></details>{% endif %}
+<a href="#activity-history" data-expand="activity-history">Activity history</a>
+</div>
+</div>
+</div>
+{% if s.kind=='engineering' and not running and s.status!='running' %}
+<section class="panel" aria-label="Engineering outcome">
+<div class="activity-secondary">
+{% for name in ['validation.md','inspection.md'] if name in latest %}<a class="button" href="{{ url }}?report={{ latest[name].id }}">{{ latest[name].name }}</a>{% endfor %}
+{% if s.requirements_hash and not s.reconciliation_required %}<button data-dialog="ask-factory">Ask the Factory</button>{% endif %}
+{% if s.status in ['awaiting','ready-to-close'] and ((hygiene and correction_selected and s.hygiene_review) or (s.plan_reviewed and s.stage in ['implementation','independent-review','correction','acceptance'])) %}<button data-dialog="request-correction">{{ 'Direct selected corrections' if hygiene else 'Request a correction' }}</button>{% endif %}
+{% if s.status not in ['closed','abandoned'] %}<button data-dialog="add-direction">Provide direction</button>{% endif %}
+<a href="/projects/{{ s.project }}?commission=1&amp;related={{ s.id }}#commission-work">Commission a new activity</a>
+</div>
+{% if s.related_activity %}<p>Related work · <a href="/projects/{{ s.project }}/engineering/{{ s.related_activity }}">{{ s.related_activity }}</a></p>{% endif %}
+{% if s.documents %}<details><summary>Supplied requirements and supporting documents</summary>{{ document_list(s.documents, url) }}</details>{% endif %}
+{% if 'validation.md' in latest and s.stage=='acceptance' and s.runs and s.runs[-1].stage=='correction' %}<p>The latest corrections are awaiting independent verification. See the corrections report for changes to the earlier instructions.</p>{% endif %}
+{% if s.git_operation_pending %}<form method="post" action="{{ url }}/preview">{{ csrf_field(csrf) }}
+<p>Inspect the recorded operation in <code>{{ s.git_operation_pending }}</code> before continuing.</p>
+<button name="action" value="confirm-git-state">Review current Git state</button></form>
+{% elif s.status=='awaiting' and not s.git_preparation and ((hygiene and s.stage=='correction' and correction_selected) or (s.stage=='implementation' and s.plan_reviewed)) %}
+<form method="post" action="{{ url }}/preview">{{ csrf_field(csrf) }}
+<p>Prepare Git for {{ 'the selected hygiene corrections' if hygiene else 'the reviewed plan' }}. The default development branch is <code>factory/{{ s.id }}</code>.</p>
+{% if snapshot and snapshot.branch and snapshot.branch!='HEAD' %}<label><input type="checkbox" name="keep_branch" value="yes"> Use the current branch {{ snapshot.branch }}</label>{% endif %}
+<button name="action" value="prepare-git">Review project preparation</button></form>
+{% elif s.status=='closed' and s.delivery_commit %}<p>Local commit <code>{{ s.delivery_commit }}</code></p>
+{% elif s.status=='closed' and s.delivery_review and s.delivery_review.paths %}
+<form method="post" action="{{ url }}/preview">{{ csrf_field(csrf) }}<label>Commit message<input name="message" required maxlength="2000" value="{{ s.display_name|default(s.id) }}"></label>
+<details><summary>Commit author (uses repository identity by default)</summary><label>Name<input name="author_name"></label><label>Email<input name="author_email" type="email"></label></details>
+<button name="action" value="commit">Review local commit</button></form>
+{% endif %}
+{% if s.direction %}<details><summary>Additional direction · {{ s.direction|length }}</summary>
+{% for item in s.direction|reverse %}<p><strong>{{ {'clarification':'Additional context','correction':'Corrective direction','scope':'Requirements or scope change','future':'Future work'}[item.kind] }}</strong> · {{ item.at|when }}</p><p>{{ item.text }}</p>{% if item.file %}<p><a href="{{ url }}/direction/{{ item.id }}">{{ item.name }}</a></p>{% endif %}{% if item.documents %}{{ document_list(item.documents, url) }}{% endif %}{% endfor %}</details>{% endif %}
+{% if s.clarifications and s.runs[-1].id==s.clarifications[-1].run %}
+{% set answer = s.clarifications[-1] %}{% for d in docs if d.path==answer.answer %}
+<section aria-label="Latest explanation"><h2>Latest explanation</h2><p><strong>{{ answer.text }}</strong></p><article class="markdown">{{ d.content|markdown }}</article>
+<button data-dialog="ask-factory">Ask a follow-up</button></section>
+{% endfor %}{% endif %}
+{% if s.clarifications %}<details><summary>Clarification exchanges · {{ s.clarifications|length }}</summary>
+{% for item in s.clarifications|reverse %}<p>{{ item.text }} · {{ item.at|when }}</p>{% if item.anchor %}<small>{{ item.anchor }}</small>{% endif %}
+{% for d in docs if d.path==item.document %}<a href="{{ url }}?report={{ d.id }}">{{ d.name }} · revision {{ d.revision }}</a>{% endfor %}
+{% for d in docs if d.path==item.answer %}<a href="{{ url }}?report={{ d.id }}">Read answer</a>{% endfor %}{% endfor %}</details>{% endif %}
+</section>
+{% endif %}
+{% if s.status not in ['closed','abandoned'] %}
+{% if s.kind=='engineering' and s.status=='awaiting' and not readiness.available and (selected_provider=='codex' or not fixture) %}
+<p>{% if readiness.codex_compatibility.status!='approved' %}<a href="/settings">Review installed Codex compatibility</a>
+{% elif s.stage in ['implementation','correction'] and s.git_preparation %}<a href="/settings?project={{ s.project }}">Review project write compatibility</a>{% endif %}</p>
+{% endif %}
+<details class="panel"><summary>Execution readiness and permissions</summary>{% for reason in readiness.reasons %}<p>{{ reason }}</p>{% endfor %}<p>{{ readiness.compatibility }} Account model availability: unknown.</p></details>{% endif %}
+{% if s.kind=='engineering' and s.plan_reviewed and s.stage in ['implementation','independent-review','correction','acceptance'] %}
+{% set validation = s|validation_options %}
+<details class="panel" id="local-validation"><summary>Local validation · {{ validation.commands|length }} commands proposed for approval</summary>
+<p>These commands remain proposals until explicit invocation approval. No command is executed by saving this selection.</p>
+{% for command in validation.commands %}<p><code>{{ command }}</code></p>{% else %}<p><strong>No local validation commands selected.</strong></p>{% endfor %}
+{% if validation.selection or validation.reviewed %}{% set source = validation.selection or validation.reviewed %}<p>{{ source.provenance }} · {{ source.reason|default('') }}</p>{% endif %}
+{% for name, reference in validation.references.items() %}<p>{{ name }} · {{ reference.path }} · SHA-256 {{ reference.sha256 }}</p>{% endfor %}
+{% if s.status=='awaiting' and not running %}<form method="post" action="{{ url }}/action">{{ csrf_field(csrf) }}<input type="hidden" name="action" value="validation"><input type="hidden" name="validation_digest" value="{{ validation.digest }}">
+<label>Commands (JSON array of exact command strings; [] excludes all)<textarea name="commands" required>{{ validation.commands|tojson(indent=2) }}</textarea></label>
+<p>The Factory can investigate, troubleshoot and rerun ordinary local checks. This form is for recording explicit exclusions from the reviewed approach.</p>
+{% if validation.proposed is none and not validation.reviewed %}<label><input type="checkbox" name="legacy_reviewed" value="yes"> I verified that these exact commands were already assessed in the cited legacy plan and independent plan review. This declares existing review evidence; it does not authorise execution or a new validation approach.</label>{% endif %}
+<label>Reason and review evidence<textarea name="reason" required></textarea></label><button>Save validation selection</button></form>{% endif %}
+</details>{% endif %}
+{% if progress.run %}
+{% if s.status=='running' %}<section class="panel" aria-label="Execution monitoring">{% else %}<details class="panel"><summary>Latest execution · {{ progress.status|human }}</summary>{% endif %}
+<h2>Execution · {{ progress.stage|human }}</h2><p>{{ progress.provider|provider_label }}</p>
+<div {% if s.status=='running' %}data-progress="{{ url }}/progress"{% endif %} aria-live="polite">{{ execution_metrics(progress) }}</div>
+{% if progress.cancellation_supported %}<form method="post" action="{{ url }}/cancel">{{ csrf_field(csrf) }}<input type="hidden" name="run" value="{{ progress.run }}"><button>Request cancellation</button><small>A request does not confirm process termination.</small></form>{% endif %}
+{% if s.status=='running' %}</section>{% else %}</details>{% endif %}
+{% endif %}
+{% if s.reconciliation_required %}<section class="panel"><h2>Repository recovery required</h2><p>{{ s.message }}</p><p>{{ recovery.reason }}</p>{% if recovery.preview_available %}<form method="post" action="{{ url }}/preview">{{ csrf_field(csrf) }}<button name="action" value="reconcile">Review repository state</button></form>{% endif %}{% if recovery.stop_required %}<details><summary>Unknown termination: confirm processes stopped</summary><form method="post" action="{{ url }}/action">{{ csrf_field(csrf) }}<input type="hidden" name="action" value="confirm-stopped"><input type="hidden" name="run" value="{{ recovery.run }}"><input type="hidden" name="execution_digest" value="{{ recovery.execution_digest }}"><label>Type STOPPED to state all invocation processes have stopped<input name="stop_statement" required pattern="STOPPED"></label><label>Owner reason<textarea name="reason" required></textarea></label><button>Record process-stop statement only</button></form></details>{% endif %}<p>Repository state confirmation requires a separate review, reason and approval before fresh planning. Resume and replan remain blocked until it is confirmed.</p></section>{% endif %}
+<div class="workspace">
+<aside class="panel sidebar" aria-label="Document navigation"><h2>Documents</h2>
+{% for group in documents|groupby('group') if group.grouper!='Execution evidence' %}<h3>{{ group.grouper }}</h3><div class="doc-list">{% for d in group.list %}<a {% if chosen and d.logical==chosen.logical %}class="selected" aria-current="page"{% endif %} href="{{ url }}?report={{ d.id }}">{{ d.name }}<small>Latest · revision {{ d.revision }}</small></a>{% endfor %}</div>{% else %}<p>No documents yet.</p>{% endfor %}
+{% if documents|selectattr('group','equalto','Execution evidence')|list %}<details><summary>Execution evidence</summary><div class="doc-list">{% for d in documents if d.group=='Execution evidence' %}<a href="{{ url }}?report={{ d.id }}">{{ d.name }}<small>Latest · revision {{ d.revision }}</small></a>{% endfor %}</div></details>{% endif %}
+<details><summary>Technical details</summary><p>Activity <code>{{ s.id }}</code></p>{% if snapshot %}<p class="path">{{ repo }}</p><p>{{ snapshot.branch or 'Git preparation pending' }}{% if snapshot.head %} · <code>{{ snapshot.head }}</code>{% endif %}</p><small>Last recorded snapshot.</small>{% else %}<p>Context-only activity.</p>{% endif %}</details>
+</aside>
+<section class="panel document" aria-label="Document viewer">
+<div class="panel-head"><h2>{{ chosen.name if chosen else 'No document selected' }}</h2>{% if chosen %}<span class="tag">Revision {{ chosen.revision }}</span>{% endif %}</div>
+{% if chosen %}
+<form method="get" class="revision-picker"><label>Document revision<select name="report">{% for d in revisions|reverse %}<option value="{{ d.id }}" {% if d.id==chosen.id %}selected{% endif %}>Revision {{ d.revision }}{% if loop.first %} · latest{% endif %}</option>{% endfor %}</select></label><button>Open revision</button></form>
+{% if chosen.logical=='acceptance-review.md' %}{% for d in documents if d.logical=='closure-report.md' %}<p><a href="{{ url }}?report={{ d.id }}">Owner closure decision and rationale</a></p>{% endfor %}{% endif %}
+{% if chosen.preformatted %}{% if chosen.logical=='evidence:cumulative.diff' %}<p>Repository diff against HEAD, including pre-existing owner work. Use changes.json for invocation changes, activity changes and recorded owner inputs.</p>{% endif %}<pre>{{ chosen.content }}</pre>{% else %}<article class="markdown">{{ chosen.content|markdown }}</article>{% endif %}
+{% if revisions|length > 1 %}<details><summary>Compare document revisions</summary><form method="get"><input type="hidden" name="report" value="{{ chosen.id }}"><label>Compare with<select name="compare">{% for d in revisions|reverse if d.id!=chosen.id %}<option value="{{ d.id }}" {% if comparison and comparison.id==d.id %}selected{% endif %}>{{ d.name }} · revision {{ d.revision }}</option>{% endfor %}</select></label><button>Compare</button></form>{% if diff is not none %}<pre>{{ diff or 'No text difference.' }}</pre>{% endif %}</details>{% endif %}
+<details><summary>Document technical details</summary><p class="path">{{ chosen.path }}</p><code>{{ chosen.sha }}</code></details>
+{% else %}<p class="empty">Reports appear after an approved stage.</p>{% endif %}
+</section>
+<aside class="panel review" aria-label="Contextual review">
+<div class="tabs" role="tablist" aria-label="Review"><button role="tab" id="findings-tab" aria-selected="true" aria-controls="findings-panel" data-tab="findings-panel">Findings</button><button role="tab" id="feedback-tab" aria-selected="false" aria-controls="feedback-panel" data-tab="feedback-panel" tabindex="-1">Feedback ({{ feedback|length }})</button></div>
+<section id="findings-panel" role="tabpanel" aria-labelledby="findings-tab"><h2>Findings</h2>
+{% if s.kind=='engineering' and not hygiene and s.status in ['awaiting','ready-to-close'] and s.stage in ['independent-review','correction','acceptance'] and not running %}<button data-dialog="owner-finding">Record a detailed finding</button>{% endif %}
+{% set can_decide = s.status not in ['closed','abandoned','running','paused','blocked','awaiting-requirements'] and not running %}
+<small>Pending decisions and findings associated with this document. Select Acceptance review for the full resolution summary.</small>
+{% for f in findings %}
+<div class="finding {{ f|finding_status }}"><strong>{{ f.id }} · {{ {'risk':'Verified hygiene issue','limitation':'Suspected issue','optional':'Architectural recommendation'}.get(f.kind, f.kind) if f.correction_risk else f.kind }}</strong>{{ badge(f|finding_status) }}<small>{{ f.stage|replace('-',' ') }}</small>
+<p>{{ f.recommendation }}</p><details><summary>Original evidence and impact</summary><p><strong>Evidence:</strong> {{ f.evidence }}</p><p><strong>Impact:</strong> {{ f.impact }}</p>{% if f.paths %}<small>{{ f.paths|join(', ') }}</small>{% endif %}</details>
+{% if f.correction_risk %}<p><strong>Correction implications</strong> · {{ f.correction_risk }}</p>{% endif %}
+{% if f.correction_block %}<p>{{ f.correction_block }}</p>{% endif %}
+{% if f.decision!='pending' %}<p>Decision: {{ {'approve':'Approve correction','reject':'Reject finding','defer':'Defer finding'}[f.decision] }}</p><p>Reason: {{ f.reason|default('Not recorded', true) }}</p><small>{{ f.decided_at|default('')|when }}</small>{% endif %}
+{% if f.status=='open' and can_decide %}
+{% if f.decision=='pending' %}{{ finding_form(f) }}{% else %}<details><summary>Change decision</summary>{{ finding_form(f) }}</details>{% endif %}
+{% endif %}</div>{% else %}<p class="muted">No findings recorded.</p>{% endfor %}
+</section>
+<section id="feedback-panel" role="tabpanel" aria-labelledby="feedback-tab" hidden><h2>Document feedback</h2><p class="muted">{{ chosen.name if chosen else 'Activity' }} · all revisions</p>
+{% if chosen and not chosen.preformatted and s.status not in ['closed','abandoned','running'] and not running %}<form method="post" action="{{ url }}/action">{{ csrf_field(csrf) }}<input type="hidden" name="action" value="feedback"><input type="hidden" name="report" value="{{ chosen.id }}"><input type="hidden" name="sha" value="{{ chosen.sha }}"><label>Section / line reference (optional)<input name="anchor"></label><label>Feedback<textarea name="text" required rows="4"></textarea></label><button>Add feedback</button></form>{% endif %}
+{% for c in feedback|reverse %}<div class="comment"><small>{{ c.at|when }} · {{ c.anchor|default('') }}</small><p>{{ c.text }}</p>{{ badge(c.disposition|default('open')) }}{% for d in docs if d.path==c.document %}<a href="{{ url }}?report={{ d.id }}">Revision {{ d.revision }}</a>{% endfor %}
+{% if c.reason %}<p>Reason: {{ c.reason }}</p><small>{{ c.decided_at|default('')|when }}</small>{% endif %}
+{% if c.id %}<details><summary>Previous responses</summary>{% for decision in s.decisions if decision.action=='feedback-disposition' and decision.id==c.id %}<p>{{ decision.decision }} · {{ decision.reason }}</p><small>{{ decision.at|when }}</small>{% else %}<p class="muted">No recorded responses yet.</p>{% endfor %}</details>{% endif %}
+{% if c.id and s.status not in ['closed','abandoned','running'] and not running %}<details><summary>{{ 'Record status' if c.disposition=='open' else 'Change decision' }}</summary><form method="post" action="{{ url }}/action">{{ csrf_field(csrf) }}<input type="hidden" name="action" value="feedback-disposition"><input type="hidden" name="feedback" value="{{ c.id }}"><label>Status<select name="disposition">{% for status in ['open','resolved','deferred'] if status!=c.disposition %}<option>{{ status }}</option>{% endfor %}</select></label><label>Reason<input name="reason" required></label><button>Record feedback status</button></form></details>{% endif %}</div>{% else %}<p class="muted">No feedback for this document.</p>{% endfor %}
+</section></aside></div>
+<details class="panel"><summary>Invocation evidence · {{ evidence|length }} runs</summary>{% for run in evidence|reverse %}<section><h3>{{ run.stage|human }} · {{ run.role|human }} · {{ run.lifecycle_status|human }}</h3><p>Specialist outcome: {{ run.specialist_outcome|human }} · Transport outcome: {{ run.transport_outcome|default('Unavailable', true)|human }}</p><p>{{ run.provider|provider_label }} · requested {{ run.requested_model or 'unknown' }} / {{ run.requested_reasoning or 'unknown' }} · duration {{ run.seconds|duration }} · {{ run.usage|usage }}</p><p>Start {{ run.started|when or 'unknown' }} · finish {{ run.finished|when or 'unknown' }}. Reported actual model / effort: {{ run.execution.reported_model|default('unknown', true) if run.execution else 'unknown' }} / {{ run.execution.reported_reasoning|default('unknown', true) if run.execution else 'unknown' }}</p><p>Actual changed paths: {{ run.changed_paths|default([])|join(', ') or 'none recorded; see evidence for source certainty' }}</p>{% if run.diagnostics %}<p>Private response diagnostics (download for inspection): {% for name in run.diagnostics %}<a href="{{ url }}/diagnostics/{{ run.id }}/{{ name }}">{{ name }}</a> {% endfor %}</p>{% endif %}{% for name, artifact in run.evidence.items() %}<details><summary>{{ name }}{% if artifact.truncated %} · truncated at 200,000 characters{% endif %}</summary>{% if name=='cumulative.diff' %}<p>Repository diff against HEAD, including pre-existing owner work. Use changes.json for invocation changes, activity changes and recorded owner inputs.</p>{% endif %}<pre>{{ artifact.text }}</pre></details>{% endfor %}<details><summary>Complete approval and configuration evidence</summary><pre>{{ run.approved_request|tojson(indent=2) }}</pre></details></section>{% endfor %}</details>
+<details class="panel" id="activity-history"><summary>Activity history · {{ timeline|length }} records</summary>
+{% for e in timeline %}<div class="timeline-entry"><time>{{ e.at|when }}</time><strong>{{ e.action|replace('disposition','status')|replace('-',' ') }} {{ e.stage|default('')|replace('-',' ') }} {{ e.id|default('') }} {{ e.decision|default('') }}</strong>
+{% if e.workflow_status %}<p>Workflow: {{ e.next_stage|replace('-',' ') }} · {{ e.workflow_status|replace('-',' ') }}</p>{% endif %}{% if e.anchor %}<small>Section: {{ e.anchor }}</small>{% endif %}
+{% if e.reason %}<p>Reason: {{ e.reason }}</p>{% endif %}{% if e.text %}<p>{{ e.text }}</p>{% endif %}{% if e.error %}<p>{{ e.error }}</p>{% endif %}
+{% if e.execution %}<p>Execution: {{ 'Interrupted' if e.execution.outcome=='interrupted' else 'Failed' if e.execution.outcome=='failed' else 'Completed' }} · Specialist outcome: {{ e.execution.outcome }} · {{ e.execution.seconds|duration }} · {{ e.execution.usage|usage }}</p><details><summary>Raw invocation metrics · technical details</summary><pre>{{ e.execution|tojson(indent=2) }}</pre></details>{% if e.execution.changed_paths %}<p>Changed files: {{ e.execution.changed_paths|join(', ') }}</p>{% endif %}{% endif %}
+{% for d in e.reports %}<a href="{{ url }}?report={{ d.id }}">{{ d.name }} · revision {{ d.revision }}</a> {% endfor %}</div>{% else %}<p>No history recorded.</p>{% endfor %}
+</details>
+{% for op in controls %}<dialog id="control-{{ op }}" aria-labelledby="title-{{ op }}"><button class="dialog-close" data-close>Cancel</button><h2 id="title-{{ op }}">{{ labels[op] }}</h2>
+<form method="post" action="{{ url }}/{{ 'preview' if op=='transfer' else 'action' }}">{{ csrf_field(csrf) }}<input type="hidden" name="action" value="{{ op }}">
+{% if op=='transfer' %}<label>Artifact to new path mapping (JSON)<textarea name="mapping" required rows="3" placeholder='{"guide.md":"docs/guide.md"}'></textarea></label>
+{% elif op in ['note','help','review'] %}<label>Redacted observation or question<textarea name="text" required rows="4"></textarea></label>
+{% else %}<label>Reason / owner decision<textarea name="reason" required rows="3"></textarea></label>{% if op=='revise' %}<label>New requirements<textarea name="text" rows="6"></textarea></label>{{ document_picker('Documents for this revision') }}{% endif %}
+{% if op in ['close','abandon'] %}<label class="check"><input type="checkbox" name="confirmation" value="yes" required>Confirm owner decision</label>{% endif %}{% endif %}
+<button class="primary">{{ 'Preview transfer' if op=='transfer' else labels[op] }}</button></form></dialog>{% endfor %}
+{% if s.kind=='engineering' %}
+<dialog id="ask-factory"><button class="dialog-close" data-close>Cancel</button><h2>Ask the Factory</h2>
+<form method="post" action="{{ url }}/preview">{{ csrf_field(csrf) }}<input type="hidden" name="action" value="ask">
+{% if chosen and not chosen.preformatted %}<label>Reference<select name="reference_kind"><option value="report">{{ chosen.name }} · revision {{ chosen.revision }}</option><option value="none">General activity question</option></select></label><input type="hidden" name="report" value="{{ chosen.id }}"><input type="hidden" name="sha" value="{{ chosen.sha }}">{% endif %}
+<label>Question<textarea name="text" required maxlength="12000"></textarea></label>
+<label>Section, finding or source reference (optional)<input name="anchor" maxlength="500"></label>
+<button class="primary">Review question</button></form></dialog>
+<dialog id="request-correction"><button class="dialog-close" data-close>Cancel</button><h2>Request a correction</h2>
+<form method="post" action="{{ url }}/action">{{ csrf_field(csrf) }}<input type="hidden" name="action" value="direction">
+<input type="hidden" name="category" value="correction">
+<label>What should work or look different?<textarea name="text" required maxlength="16000"></textarea></label>
+{{ document_picker('Supporting documents (optional)') }}
+<p>{% if s.stage=='implementation' %}This request will be included in the upcoming implementation approval.{% else %}The Factory will identify the affected code. Review and approve the correction separately.{% endif %}</p>
+<button class="primary">Record correction request</button></form></dialog>
+<dialog id="add-direction"><button class="dialog-close" data-close>Cancel</button><h2>Provide direction</h2>
+<form method="post" action="{{ url }}/action">{{ csrf_field(csrf) }}<input type="hidden" name="action" value="direction">
+<label>What are you providing?<select name="category"><option value="clarification">Additional context</option><option value="scope">Reassess this activity’s requirements or scope</option><option value="future">Idea for future work</option></select></label>
+<label>Direction or observation<textarea name="text" required maxlength="16000"></textarea></label>
+{{ document_picker('Supporting documents (optional)') }}
+<p>For a separate objective, <a href="/projects/{{ s.project }}?commission=1&amp;related={{ s.id }}#commission-work">commission a new activity</a>.</p>
+<button class="primary">Record direction</button></form></dialog>
+<dialog id="owner-finding"><button class="dialog-close" data-close>Cancel</button><h2>Report a finding</h2>
+<form method="post" action="{{ url }}/action">{{ csrf_field(csrf) }}<input type="hidden" name="action" value="owner-finding">
+<label>What did you observe?<textarea name="text" required></textarea></label>
+<label>What was the impact?<input name="impact" required></label>
+<label>What outcome would resolve it?<input name="resolution" required></label>
+<label>Importance<select name="severity"><option value="blocker">Blocks acceptance</option><option value="risk">Concern to review</option></select></label>
+<label>Known source paths (optional, one per line)<textarea name="paths"></textarea></label>
+<button class="primary">Record finding</button></form></dialog>
+{% endif %}
+{% endblock %}
+{% macro finding_form(f) %}<form method="post" action="{{ url }}/action">{{ csrf_field(csrf) }}<input type="hidden" name="action" value="decide"><input type="hidden" name="finding" value="{{ f.id }}"><label>Decision<select name="decision">{% for value,label in [('approve','Approve correction'),('reject','Reject finding'),('defer','Defer finding')] if value!=f.decision and (value!='approve' or (not f.correction_block and f.kind not in ['optional','unrelated'])) %}<option value="{{ value }}">{{ label }}</option>{% endfor %}</select></label><label>Reason<input name="reason" {% if f.decision!='pending' %}required{% endif %}></label><button>{{ 'Record decision' if f.decision=='pending' else 'Change decision' }}</button></form>{% endmacro %}

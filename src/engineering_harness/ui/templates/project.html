@@ -1,0 +1,30 @@
+{% extends 'base.html' %}
+{% from 'macros.html' import csrf_field, table, history, pager, document_picker, document_list %}
+{% block content %}
+<div class="eyebrow"><a href="/">Projects</a> / {{ project.id }}</div>
+<div class="heading"><h1>{{ project.id }}</h1>{% if not commission %}<button class="primary" data-dialog="create-activity">Commission work</button>{% endif %}</div>
+{% if commission %}
+<section class="panel" id="commission-work"><h2>Commission a new activity</h2>{{ activity_form() }}</section>
+{% else %}
+<dialog id="create-activity" aria-labelledby="create-title"><button class="dialog-close" data-close>Cancel</button><h2 id="create-title">Commission a new activity</h2>{{ activity_form() }}</dialog>
+{% endif %}
+<p class="path">{{ project.repo or 'Context-only project' }}</p>
+{% if project.documents %}<section class="panel"><h2>Project documents</h2>{{ document_list(project.documents, '/projects/' ~ project.id) }}</section>{% endif %}
+<section class="panel"><h2>Project activities</h2>
+{% if project.repo %}<details><summary>Repository and write compatibility</summary><p><a href="/settings?project={{ project.id }}">Project write compatibility</a></p>{% if baseline %}<p>Recorded branch {{ baseline.branch or 'Git preparation pending' }}{% if baseline.head %} · <code>{{ baseline.head[:12] }}</code>{% endif %}</p>{% endif %}</details>{% endif %}
+<form method="get"><label>Find activity<input name="search" value="{{ search }}"></label><button>Search</button></form>
+{{ table(rows) }}{{ pager(request, number, pages) }}
+</section>
+<section class="panel"><h2>Recent project history</h2>{{ history(events) }}<a href="/history?project={{ project.id }}">View full project history</a></section>
+{% endblock %}
+
+{% macro activity_form() %}
+<form method="post" action="/projects/{{ project.id }}/create">{{ csrf_field(csrf) }}
+{% if related %}<input type="hidden" name="related_activity" value="{{ related }}"><p>Related work · <a href="/projects/{{ project.id }}/engineering/{{ related }}">{{ related }}</a></p>{% endif %}
+<label>Activity name<input name="display_name" maxlength="160" placeholder="Improve timeline integration" required></label>
+<label>Work type<select name="kind">{% for k,v in kinds.items() %}{% if project.repo or k=='operational-guidance' %}<option value="{{ k }}">{{ v }}</option>{% if k=='engineering' %}<option value="hygiene">Codebase hygiene review</option>{% endif %}{% endif %}{% endfor %}</select></label>
+<label>Intended outcome or review focus<textarea name="requirements" rows="5" placeholder="Describe the work or attach the requirements below. Leave blank for a general hygiene review."></textarea></label>
+{{ document_picker('Requirements and supporting documents') }}
+<details><summary>Activity settings</summary><label>Activity identifier (optional)<input name="activity" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,79}"></label></details>
+<button class="primary">Create activity</button></form>
+{% endmacro %}
