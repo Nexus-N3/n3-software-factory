@@ -159,6 +159,9 @@ for (const panel of document.querySelectorAll('[data-progress]')) {
       const info = await response.json();
       if (!info || typeof info.status !== 'string') throw new Error('Invalid progress response');
       if (!['running', 'starting'].includes(info.status)) { location.assign(panel.dataset.progress.replace(/\/progress$/, '')); return; }
+      const headline = document.querySelector('[data-primary-execution]');
+      if (headline) headline.textContent = info.cancellation_requested ? 'Cancellation requested · termination pending' :
+        info.status === 'starting' ? 'Preparing authorized invocation' : 'Authorized invocation in progress';
       const execution = info.execution || {};
       const usage = execution.usage || {};
       const human = value => String(value ?? 'Unknown').replace(/[-_.]/g, ' ');
@@ -190,6 +193,19 @@ for (const panel of document.querySelectorAll('[data-progress]')) {
           li.textContent = human(event.type) + (event.item_type ? ' · ' + human(event.item_type) : '') + ' · +' + formatDuration(event.seconds)
             + (event.exit_code != null ? ' · exit ' + event.exit_code : '')
             + (event.duration_seconds != null ? ' · duration ' + formatDuration(event.duration_seconds) : '');
+          if (event.error || ['error', 'turn.failed'].includes(event.type)) {
+            const error = event.error || {};
+            const note = document.createElement('p');
+            note.textContent = 'Native error · provider terminal: ' + (error.terminal ?? 'Unknown')
+              + '. An error report alone does not establish process termination.';
+            const message = document.createElement('pre');
+            message.textContent = error.message || 'No error description retained or supplied.';
+            li.append(note, message);
+            for (const [field, value] of Object.entries(error)) {
+              if (['message', 'terminal'].includes(field)) continue;
+              const detail = document.createElement('span'); detail.textContent = field + ': ' + value + ' '; li.append(detail);
+            }
+          }
           if (event.command) { const pre = document.createElement('pre'); pre.textContent = event.command; li.append(pre); }
           if (event.aggregated_output) {
             const details = document.createElement('details'); const summary = document.createElement('summary');
@@ -214,4 +230,21 @@ for (const panel of document.querySelectorAll('[data-progress]')) {
     setTimeout(poll, 1500);
   };
   setTimeout(poll, 1500);
+}
+
+// Only pristine guidance or an empty new request may change with work type.
+for (const editor of document.querySelectorAll('[data-request-editor]')) {
+  const form = editor.closest('form');
+  const kind = form.querySelector('[data-request-kind]');
+  let previous = editor.defaultValue;
+  let edited = editor.value !== previous;
+  editor.addEventListener('input', () => { edited = true; });
+  kind.addEventListener('change', () => {
+    const template = [...form.querySelectorAll('[data-request-template]')].find(node => node.dataset.requestTemplate === kind.value);
+    if (!template || (edited && editor.value.trim())) return;
+    if (editor.value.trim() && editor.value !== previous) return;
+    editor.value = template.content.textContent;
+    previous = editor.value;
+    edited = false;
+  });
 }

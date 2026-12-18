@@ -304,6 +304,11 @@ def test_settings_recovery_wording_and_unchanged_confirmation_controls(activated
     from test_protected_work import accept_fake
     accept_fake(h, activated[1], monkeypatch)
     with pytest.raises(HarnessError): h.next(*key, load_backend('codex'), approve)
+    # Retain coverage of the legacy reconciliation presentation. New safe
+    # unsuccessful invocations instead offer explicit same-stage recovery.
+    root, state = h.state(*key)
+    state['reconciliation_required'] = True
+    h.save(root, state)
     preview = h.reconciliation_preview(*key)
     assert preview['owner_input_changes'] == []
     assert preview['attribution'].startswith('No repository changes observed')

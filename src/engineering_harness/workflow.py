@@ -28,6 +28,15 @@ NATIVE_NOTICE = 'Codex requires a registered engineering, documentation or opera
 RESPONSE_DIAGNOSTIC_FILES = ('response-diagnostics.json', 'final-response.bin', 'native-diagnostics.json')
 
 
+def recoverable_failure(controller, execution):
+    """Failure kinds eligible for consideration; provenance and safety are separate checks."""
+    return (controller in {'invalid-response', 'specialist-contract-violation'}
+            or controller == 'provider-or-transport' and execution.get('outcome') in {
+                'cancelled', 'timeout', 'provider-failure', 'transport-failure', 'unexpected-exit',
+                'authentication', 'configuration', 'configuration-mismatch', 'invalid-events',
+                'incomplete-events', 'output-limit'})
+
+
 def require_native_workflow(request, home):
     key = request.get('activity', ())
     stage = request.get('stage')
@@ -701,6 +710,7 @@ class Harness:
         """Local metadata only; never launches an executable or authenticated agent."""
         from .compatibility import status
         reasons = []
+        prerequisite = "activity"
         try:
             profile = self.profile(project)
             repo = None if kind == 'operational-guidance' else codex_repository(profile)
@@ -713,19 +723,31 @@ class Harness:
                 'purpose': s.get('purpose')}, self.home)
             if (not question and s['status'] != 'awaiting') or s.get('reconciliation_required'):
                 raise HarnessError('Activity must be awaiting its next invocation with repository recovery complete')
+            prerequisite = 'git'
             if CONTRACTS[stage][1] == 'scoped-write':
                 profile = self.profile(project)
                 branch = s.get('expected_snapshot', {}).get('branch')
                 if branch is None or (not profile['fixture'] and s.get('git_preparation', {}).get('branch') != branch):
-                    raise HarnessError('Authorise local Git preparation before starting source changes')
+                    raise HarnessError('Select Review Git preparation and authorise local Git preparation before starting source changes')
                 from .compatibility import require_target_write_accepted
+                prerequisite = 'write'
                 require_target_write_accepted(self.home, repo)
         except (HarnessError, OSError, ValueError) as exc:
             reasons.append("Codex readiness: " + str(exc))
         compatibility = status(self.home)
         if compatibility['status'] != 'approved':
             reasons.append("Codex compatibility: " + compatibility['reason'])
-        return {"available": not reasons, "reasons": reasons or [NATIVE_NOTICE, 'Preview validates actual native policy and repository inputs. Explicit approval authorises one specialist invocation only.'],
+        category = ('provider' if not compatibility.get('identity') else 'compatibility'
+                    if compatibility['status'] != 'approved' else prerequisite if reasons else 'approval')
+        label, next_action = {
+            'provider': ('provider unavailable', 'Review the installed Codex in Settings.'),
+            'compatibility': ('compatibility required', 'Review installed Codex compatibility in Settings.'),
+            'git': ('Git preparation required', 'Select Review Git preparation.'),
+            'write': ('project write compatibility required', 'Review project write compatibility in Settings for this project.'),
+            'activity': ('activity decision required', 'Review the current activity decision or recovery before commissioning work.'),
+            'approval': ('ready for approval', 'Preview next action, then explicitly approve one specialist invocation.'),
+        }[category]
+        return {"readiness_category": category, "readiness_label": label, "next_action": next_action, "available": not reasons, "reasons": reasons or [NATIVE_NOTICE, 'Preview validates actual native policy and repository inputs. Explicit approval authorises one specialist invocation only.'],
                 "compatibility": "Codex " + str((compatibility['identity'] or {}).get('version', 'unavailable')) + ": " + compatibility['status'] + ". " + compatibility['reason'],
                 "codex_compatibility": compatibility,
                 "account_availability": "unknown"}
@@ -746,7 +768,7 @@ class Harness:
         available = bool(execution.get("cleanup_complete") or confirmed)
         return {"preview_available": available, "stop_required": not available,
                 "run": state.get("active_run"), "execution_digest": digest(execution),
-                "reason": "Termination established or separately confirmed. Review the repository state before confirming it for fresh planning." if available else
+                "reason": "Termination established or separately confirmed. Review same-stage recovery for an unchanged unsuccessful invocation, or reconcile repository changes before fresh planning." if available else
                           "Process termination is unknown. Source inspection is not yet permitted; verify all invocation processes stopped, then record your explicit statement and reason."}
 
     def repository_guard(self, repo):
@@ -910,13 +932,14 @@ class Harness:
                 if observed_after is None:
                     observed_after = self._observe_native(run, s, current, backend)
                 execution = getattr(backend, "execution", None) or {}
+                recoverable = recoverable_failure(failure_kind, execution)
                 s["reconciliation_required"] = not (
                     (question is not None or (current['authority'] == 'context-only'
-                     or failure_kind in {'invalid-response', 'specialist-contract-violation'}) and execution.get('cleanup_complete')
+                     or recoverable) and execution.get('cleanup_complete')
                      or execution.get("process_started") is False)
                     and observed_after is not None and observed_after == current["repository_before"])
                 if (not s['reconciliation_required'] and question is None
-                        and failure_kind in {'invalid-response', 'specialist-contract-violation'}):
+                        and recoverable):
                     s['response_recovery_run'] = run_id
                 s.pop("process_stop_confirmation", None)
                 if not s["reconciliation_required"] and not s.get('response_recovery_run'):
@@ -1019,6 +1042,7 @@ class Harness:
                 "run": run_id, "stage": request["stage"], "role": request["role"],
                 "provider": request["backend"], "requested_model": request["model"], "requested_reasoning": request["reasoning"],
                 "started": started, "finished": finished, "elapsed_seconds": elapsed,
+                "cancellation_requested": state["status"] == "running" and (run / "transport/cancel-request.json").exists(),
                 "cancellation_supported": state["status"] == "running" and bool(state.get("native_run")),
                 "message": state["message"], "reconciliation_required": bool(state.get("reconciliation_required")),
                 "failure_reason": next((e.get("error") for e in reversed(state["events"]) if e.get("run") == run_id and e["action"] == "run-failed"), None),
@@ -1036,7 +1060,10 @@ class Harness:
         path = root / "evidence" / "runs" / identifier(state["active_run"]) / "transport" / "process.json"
         if not path.exists() or not (path.parent / "progress.json").exists():
             raise HarnessError("Supervisor not yet ready; retry cancellation")
-        return terminate_supervisor(read_json(path))
+        requested = terminate_supervisor(read_json(path))
+        if requested:
+            write_json(path.parent / 'cancel-request.json', {'run': state['active_run'], 'at': now()})
+        return requested
 
     def _repository_drift(self, root, state, reason):
         """Reject drift and invalidate approval without adopting its source state."""
@@ -1121,11 +1148,11 @@ class Harness:
         return preview
 
     def response_recovery_preview(self, project, kind, activity):
-        """Re-establish a stopped, unchanged response failure; never replay output."""
+        """Re-establish a stopped, unchanged unsuccessful invocation; never replay it."""
         root, state = self.state(project, kind, activity)
         run_id = state.get('response_recovery_run') or state.get('active_run')
         if state['status'] != 'blocked' or not run_id:
-            raise HarnessError('No rejected response eligible for stage recovery')
+            raise HarnessError('No unsuccessful invocation eligible for stage recovery')
         run = root / 'evidence/runs' / identifier(run_id)
         req = read_json(safe_path(run, 'request.json'))
         execution = read_json(safe_path(run, 'execution.json'))
@@ -1135,7 +1162,9 @@ class Harness:
         process_path = run / 'transport/process.json'
         if (process_path.exists() and same_process(read_json(process_path))
                 or not execution.get('cleanup_complete')
-                or outcome.get('controller') not in {'invalid-response', 'specialist-contract-violation'}
+                or not recoverable_failure(outcome.get('controller'), execution)
+                or outcome.get('engineering') is not None
+                or outcome.get('transport') != execution.get('outcome')
                 or req['authority'] not in {'read-only', 'context-only', 'scoped-write'}
                 or req['stage'] != state['stage'] or req['activity'] != [project, kind, activity]
                 or req['digest'] != digest({k: v for k, v in req.items() if k != 'digest'})
@@ -1143,7 +1172,7 @@ class Harness:
                            and d.get('request') == req['digest'] for d in state['decisions'])
                 or not evidence.get('git_unchanged') or evidence.get('changes') != []
                 or after != req['repository_before']):
-            raise HarnessError('Response recovery requires approved provenance, established termination and verified unchanged repository')
+            raise HarnessError('Stage recovery requires approved provenance, established termination and verified unchanged repository')
         profile = self.profile(project)
         repo = None if kind == 'operational-guidance' else codex_repository(profile)
         observed = direct_snapshot(repo) if repo else {}
@@ -1156,9 +1185,10 @@ class Harness:
         preview = {'activity': [project, kind, activity], 'run': run_id, 'stage': state['stage'],
                    'approval_version': state['approval_version'], 'repository': observed,
                    'execution': execution, 'request_digest': req['digest'],
+                   'outcome': outcome,
                    'evidence_digest': digest({'outcome': outcome, 'changes': evidence, 'after': after}),
                    'previous_process': state['process_hash'], 'current_process': process['digest'],
-                   'effect': 'Preserve plan, findings and stage. Adopt the displayed current process. The rejected response stays rejected; a new specialist invocation requires separate approval.'}
+                   'effect': 'Preserve plan, reports, findings, Git preparation and stage. Adopt the displayed current process. Unsuccessful output stays unaccepted; a new specialist invocation requires separate approval.'}
         preview['digest'] = digest(preview)
         return preview
 

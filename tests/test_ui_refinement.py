@@ -362,6 +362,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const nodes = {};
+const headline = {textContent: ''};
 const panel = {dataset: {progress: '/stored/progress'}, querySelector: selector => nodes[selector] ||= {textContent: '', children: [], replaceChildren(...items) {this.children = items;}}};
 const field = name => panel.querySelector('[data-execution-field="' + name + '"]').textContent;
 const pollStatus = () => panel.querySelector('[data-poll-status]').textContent;
@@ -376,7 +377,7 @@ const running = {status: 'running', requested_model: 'requested-model', requeste
   elapsed_seconds: 0, execution: {outcome: 'running', reported_model: null, reported_reasoning: null,
     usage: null, events: Array.from({length: 12}, (_, seconds) => ({type: 'item.completed', seconds}))}};
 vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {
-  document: {createElement: tag => ({dataset: {}, textContent: '', children: [], append(...items) {this.children.push(...items);}}), querySelector: selector => selector === '[data-progress]' ? panel : null,
+  document: {createElement: tag => ({dataset: {}, textContent: '', children: [], append(...items) {this.children.push(...items);}}), querySelector: selector => selector === '[data-progress]' ? panel : selector === '[data-primary-execution]' ? headline : null,
     querySelectorAll: selector => selector === '[data-progress]' ? [panel] : selector === '[data-elapsed]' ? [clock] : []},
   Date: class extends Date {static now() {return clockNow;}},
   setInterval: (callback, delay) => {assert.equal(delay, 1000); clocks.push(callback);},
@@ -404,6 +405,10 @@ async function poll(info) {
   assert.equal(field('reported_model'), 'Unknown');
   assert.equal(field('elapsed_seconds'), '0s');
   assert.equal(field('status'), 'running');
+  assert.equal(headline.textContent, 'Authorized invocation in progress');
+  running.cancellation_requested = true; await poll(running);
+  assert.equal(headline.textContent, 'Cancellation requested · termination pending');
+  running.cancellation_requested = false;
   assert.equal(field('input_tokens'), 'Pending');
   assert.equal(eventText().split('\n').length, 12);
   assert.match(eventText().split('\n')[0], /\+0s/);
@@ -429,6 +434,17 @@ async function poll(info) {
   output.open = false;
   await poll(running);
   assert.equal(output.open, false);
+
+  running.execution.events.push({type: 'error', seconds: 14.5,
+    error: {message: '<stream interrupted>', code: 'stream_closed', recoverable: true}});
+  await poll(running);
+  const errorNode = eventPanel.children.at(-1);
+  assert.match(errorNode.children[0].textContent, /provider terminal: Unknown/);
+  assert.equal(errorNode.children[1].textContent, '<stream interrupted>');
+  assert.equal(errorNode.children[2].textContent, 'code: stream_closed ');
+  assert.equal(errorNode.children[3].textContent, 'recoverable: true ');
+  assert.equal(field('status'), 'running');
+  assert.equal(reloads, 0);
 
   running.execution.reported_model = 'actual-model';
   running.execution.reported_reasoning = 'medium';

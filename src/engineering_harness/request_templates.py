@@ -1,0 +1,14 @@
+"""Static, optional editing guidance; never a submission schema."""
+def sections(*items):
+    return '\n\n'.join('### ' + heading + '\n\n' + guidance for heading, guidance in items) + '\n'
+
+
+REQUEST_TEMPLATES = {
+    'engineering': sections(('Objective', 'Describe what you want to achieve.'), ('Context', 'Provide relevant background, existing functionality or the problem being addressed.'), ('Requirements', 'Describe the capabilities or outcomes that must be delivered.'), ('Constraints and exclusions', 'Identify anything that must be preserved, avoided or kept outside the scope of this activity.'), ('Acceptance criteria', 'Describe what would demonstrate that the outcome has been successfully delivered.'), ('Supporting material', 'Reference any relevant documents, examples, screenshots or other supporting information.')),
+    'correction': sections(('Observed problem', 'Describe what is incorrect or not working as expected.'), ('Expected behaviour', 'Describe how the functionality should behave.'), ('Supporting evidence', 'Provide relevant observations, errors, examples or screenshots.'), ('Constraints', 'Identify anything that must be preserved or excluded from the correction.')),
+    'direction': sections(('Direction', 'Describe the clarification, instruction or change you want to communicate.'), ('Reason', 'Explain why this direction is necessary, where relevant.'), ('Constraints', 'Identify existing requirements or decisions that should remain unchanged.')),
+    'revision': sections(('Required change', 'Describe what needs to change in the existing requirements.'), ('Revised outcome', 'Describe the intended outcome following the revision.'), ('Requirements to preserve', 'Identify any existing capabilities, requirements or constraints that remain applicable.')),
+    'documentation': sections(('Purpose', 'Describe the documentation required and what it should help someone achieve.'), ('Intended audience', 'Identify who will use the documentation.'), ('Required content', 'Describe the information, examples or instructions that should be included.'), ('Format', 'Specify the preferred document format or presentation, if relevant.')),
+    'hygiene': sections(('Objective', 'Describe the purpose of the repository assessment.'), ('Areas of concern', 'Identify suspected problems or areas that warrant investigation, if known.'), ('Scope and exclusions', 'Identify any relevant boundaries or areas that should not be assessed.'), ('Supporting evidence', 'Provide relevant observations or references, where available.')),
+    'operational-guidance': sections(('Objective', 'Describe the operational task you want to accomplish.'), ('Current situation', 'Describe the current environment, configuration or observed behaviour.'), ('Constraints', 'Identify relevant access limitations, safety considerations or operational restrictions.'), ('Expected result', 'Describe what successful completion would look like.')),
+}

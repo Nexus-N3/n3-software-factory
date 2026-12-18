@@ -35,11 +35,41 @@ def activity_text(value, limit):
 def project_event(value, seconds, starts):
     projected = {'type': value['type'], 'seconds': seconds}
     item = value.get('item')
+    error = value.get('error')
+    if value['type'] in {'error', 'turn.failed'}:
+        error = error if error is not None else value
+    elif isinstance(item, dict):
+        error = item.get('error', item if item.get('type') == 'error' else None)
+    if error is not None:
+        # Allowlist only diagnostic scalars, never arbitrary provider payloads.
+        error = {'message': error} if isinstance(error, str) else error
+        details = {}
+        if isinstance(error, dict):
+            for field, limit in [('message', 4096), ('code', 160), ('category', 160), ('type', 160)]:
+                if field == 'type' and error is value:
+                    continue  # Event type is already projected, not an error category.
+                raw = error.get(field)
+                if field == 'code' and type(raw) is int:
+                    raw = str(raw)
+                text = activity_text(raw, limit)
+                if text is not None:
+                    details[field] = text
+            for field in ('terminal', 'recoverable', 'retryable', 'will_retry'):
+                raw = error.get(field, value.get(field))
+                if type(raw) is bool:
+                    details[field] = raw
+        if value['type'] == 'turn.failed':
+            details['terminal'] = True
+        projected['error'] = details
     if not isinstance(item, dict):
         return projected
     kind = item.get('type')
-    if kind in {'command_execution', 'file_change', 'agent_message', 'reasoning', 'mcp_tool_call'}:
+    if kind in {'command_execution', 'file_change', 'agent_message', 'reasoning', 'mcp_tool_call', 'error'}:
         projected['item_type'] = kind
+    if error is not None:
+        identity = activity_text(item.get('id'), 120)
+        if identity is not None:
+            projected['item_id'] = identity
     if kind == 'command_execution':
         identity = item.get('id')
         if isinstance(identity, str) and len(identity) <= 120:
@@ -159,6 +189,7 @@ def _worker(job_path):
     selector = selectors.DefaultSelector()
     pending = b''
     failed_event = False
+    reported_error = False
     completed_turn = False
     authentication_error = False
     configuration_error = False
@@ -170,7 +201,7 @@ def _worker(job_path):
         record['seconds'] = round(time.monotonic() - started, 3)
         _write(destination / 'progress.json', record)
     def event(line):
-        nonlocal failed_event, completed_turn, authentication_error, configuration_error, last_message
+        nonlocal failed_event, reported_error, completed_turn, authentication_error, configuration_error, last_message
         def unique(items):
             value = {}
             for key, item in items:
@@ -182,9 +213,11 @@ def _worker(job_path):
         if not isinstance(value, dict) or not isinstance(value.get('type'), str):
             raise ValueError('Invalid event')
         kind = value['type']
+        projected = project_event(value, round(time.monotonic() - started, 3), command_starts)
         allowed = {'thread.started', 'turn.started', 'turn.completed', 'turn.failed', 'error', 'item.started', 'item.completed', 'item.updated'}
         if kind in {'turn.failed', 'error'}:
-            failed_event = True
+            reported_error = True
+            failed_event |= kind == 'turn.failed' or projected.get('error', {}).get('terminal') is True
             error = value.get('error', value)
             if isinstance(error, dict):
                 hint = str(error.get('code', '')) + ' ' + str(error.get('message', ''))
@@ -204,7 +237,7 @@ def _worker(job_path):
                             'byte_length': len(data), 'truncated': len(data) > job['limit']}
         # Bounded command details only; message/reasoning text remains private.
         if kind in allowed:
-            record['events'].append(project_event(value, round(time.monotonic() - started, 3), command_starts))
+            record['events'].append(projected)
             record['events'] = record['events'][-200:]
         for key, target in [('model', 'reported_model'), ('reasoning_effort', 'reported_reasoning')]:
             if key in value:
@@ -274,7 +307,7 @@ def _worker(job_path):
             if record['exit_code'] != 0 or failed_event:
                 record['outcome'] = ('authentication' if authentication_error or any(s in stderr_hints for s in [b'not logged in', b'authentication', b'unauthorized', b'401'])
                                      else 'configuration' if configuration_error or any(s in stderr_hints for s in [b'config', b'unknown model', b'model is not'])
-                                     else 'provider-failure' if failed_event else 'unexpected-exit')
+                                     else 'provider-failure' if failed_event or reported_error else 'unexpected-exit')
             else:
                 record['outcome'] = 'transport-completed' if completed_turn else 'incomplete-events'
     except OverflowError:

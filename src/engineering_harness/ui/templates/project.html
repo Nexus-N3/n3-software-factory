@@ -22,8 +22,9 @@
 <form method="post" action="/projects/{{ project.id }}/create">{{ csrf_field(csrf) }}
 {% if related %}<input type="hidden" name="related_activity" value="{{ related }}"><p>Related work · <a href="/projects/{{ project.id }}/engineering/{{ related }}">{{ related }}</a></p>{% endif %}
 <label>Activity name<input name="display_name" maxlength="160" placeholder="Improve timeline integration" required></label>
-<label>Work type<select name="kind">{% for k,v in kinds.items() %}{% if project.repo or k=='operational-guidance' %}<option value="{{ k }}">{{ v }}</option>{% if k=='engineering' %}<option value="hygiene">Codebase hygiene review</option>{% endif %}{% endif %}{% endfor %}</select></label>
-<label>Intended outcome or review focus<textarea name="requirements" rows="5" placeholder="Describe the work or attach the requirements below. Leave blank for a general hygiene review."></textarea></label>
+<label>Work type<select name="kind" data-request-kind>{% for k,v in kinds.items() %}{% if project.repo or k=='operational-guidance' %}<option value="{{ k }}">{{ v }}</option>{% if k=='engineering' %}<option value="hygiene">Codebase hygiene review</option>{% endif %}{% endif %}{% endfor %}</select></label>
+<label>Intended outcome or review focus<textarea name="requirements" data-request-editor rows="12" placeholder="Describe the work or attach the requirements below. Leave blank for a general hygiene review.">{{ request_templates['engineering' if project.repo else 'operational-guidance'] }}</textarea></label>
+<p>Edit, remove or replace any guidance. Headings are optional. Attachments remain available below.</p>{% for kind, text in request_templates.items() %}<template data-request-template="{{ kind }}">{{ text }}</template>{% endfor %}
 {{ document_picker('Requirements and supporting documents') }}
 <details><summary>Activity settings</summary><label>Activity identifier (optional)<input name="activity" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,79}"></label></details>
 <button class="primary">Create activity</button></form>

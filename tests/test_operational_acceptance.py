@@ -525,3 +525,130 @@ def test_manager_disposition_ui_and_cli_share_explicit_semantics(setup, monkeypa
     state = h.state(*key)[1]
     assert state['findings'][1]['decision'] == 'accept-risk' and state['findings'][1]['status'] == 'open'
     assert len([d for d in state['decisions'] if d.get('id') == 'PR-002']) == 2
+
+
+def unsuccessful_implementation(native, monkeypatch, outcome='cancelled'):
+    """Disposable pending-22 structure, including no final specialist response."""
+    from engineering_harness import execution as native_execution
+    h, repo, key, Fake, _ = native
+    h.next(*key, Fake(), approve)
+    h.next(*key, Fake(), approve)
+    root, state = h.state(*key)
+    state['git_preparation'] = {'branch': state['expected_snapshot']['branch'], 'initialised': False}
+    state['findings'] = [finding('PR-001', status='resolved', resolution_run='original'),
+                         finding('PR-002', status='resolved', resolution_run='review')]
+    h.save(root, state)
+    execution = {'outcome': outcome, 'cleanup_complete': True, 'exit_code': None, 'usage': None,
+                 'seconds': 280.87, 'events': [{'type': 'error', 'seconds': 39.969}]}
+    monkeypatch.setattr(native_execution, 'supervise', lambda *args, **kwargs: copy.deepcopy(execution))
+    with pytest.raises(HarnessError, match=outcome):
+        h.next(*key, Fake(), approve)
+    return h, repo, key, Fake
+
+
+@pytest.mark.parametrize('outcome', ['cancelled', 'timeout', 'provider-failure', 'transport-failure',
+                                    'unexpected-exit', 'authentication', 'configuration',
+                                    'configuration-mismatch', 'invalid-events', 'incomplete-events', 'output-limit'])
+def test_oa13_unsuccessful_write_recovers_only_after_manager_approval(native, monkeypatch, outcome):
+    from engineering_harness.web import create_app
+    h, _, key, Fake = unsuccessful_implementation(native, monkeypatch, outcome)
+    root, before = h.state(*key)
+    assert before['status'] == 'blocked' and not before['reconciliation_required']
+    run = root / 'evidence/runs' / before['active_run']
+    assert not (run / 'result.json').exists()
+    evidence = {str(p.relative_to(run)): p.read_bytes() for p in run.rglob('*') if p.is_file()}
+    preview = h.response_recovery_preview(*key)
+    assert preview['outcome'] == {'controller': 'provider-or-transport', 'transport': outcome, 'engineering': None}
+    assert h.state(*key)[1] == before  # Preview grants nothing.
+    app = create_app(h.home, ROOT)
+    params = dict(zip(('project', 'kind', 'activity'), key))
+    page = call_ui(app, 'preview', {'action': 'recover-response'}, **params).body.decode()
+    token = re.search(r'name="ticket" value="([^"]+)"', page)[1]
+    with pytest.raises(HarnessError, match='Explicit approval'):
+        call_ui(app, 'approve', {'ticket': token, 'reason': 'Reviewed stopped execution'}, **params)
+    # A rejected approval consumes the ticket; review again.
+    page = call_ui(app, 'preview', {'action': 'recover-response'}, **params).body.decode()
+    token = re.search(r'name="ticket" value="([^"]+)"', page)[1]
+    call_ui(app, 'approve', {'ticket': token, 'approval': 'APPROVE', 'reason': 'Verified unchanged execution'}, **params)
+    _, after = h.state(*key)
+    assert after['status'] == 'awaiting' and after['stage'] == 'implementation'
+    for field in ('findings', 'artifacts', 'plan_reviewed', 'plan_binding', 'git_preparation',
+                  'runs', 'scope', 'expected_snapshot', 'expected_native_snapshot'):
+        assert after.get(field) == before.get(field)
+    assert h.preview(*key, Fake())['stage'] == 'implementation'
+    assert not h.next(*key, Fake(), lambda _: False)
+    assert len(h.state(*key)[1]['runs']) == len(before['runs'])
+    assert evidence == {str(p.relative_to(run)): p.read_bytes() for p in run.rglob('*') if p.is_file()}
+
+
+@pytest.mark.parametrize('incident', ['unknown-cleanup', 'live-process', 'unapproved', 'source', 'git',
+                                     'observation', 'outcome', 'request', 'process', 'report', 'changed'])
+def test_oa13_legacy_cancelled_recovery_rejects_unverified_state(native, monkeypatch, incident):
+    from engineering_harness.storage import write_json
+    from engineering_harness import workflow
+    h, repo, key, _ = unsuccessful_implementation(native, monkeypatch)
+    root, state = h.state(*key)
+    state['reconciliation_required'] = True  # Existing pending-22 predates correction.
+    state.pop('response_recovery_run', None)
+    run = root / 'evidence/runs' / state['active_run']
+    if incident == 'unapproved':
+        state['decisions'] = []
+    elif incident == 'process':
+        state['process_hash'] = 'changed-process'
+    elif incident == 'report':
+        (root / state['artifacts']['implementation-plan.md']['path']).write_text('tampered report')
+    elif incident == 'source':
+        (repo / 'demo.py').write_text('unapproved change')
+    elif incident == 'live-process':
+        write_json(run / 'transport/process.json', {'pid': 123, 'start': 'synthetic'})
+        monkeypatch.setattr(workflow, 'same_process', lambda _: True)
+    else:
+        name, field, value = {
+            'unknown-cleanup': ('execution.json', 'cleanup_complete', False),
+            'git': ('changes.json', 'git_unchanged', False),
+            'observation': ('repository-after.json', 'files', {}),
+            'changed': ('changes.json', 'changes', [{'path': 'demo.py'}]),
+            'outcome': ('outcome.json', 'transport', 'provider-failure'),
+            'request': ('request.json', 'authority', 'read-only'),
+        }[incident]
+        data = read_json(run / name); data[field] = value; write_json(run / name, data)
+    h.save(root, state)
+    with pytest.raises(HarnessError):
+        h.response_recovery_preview(*key)
+    assert h.state(*key)[1]['status'] == 'blocked'
+
+
+def test_oa13_existing_cancelled_activity_can_preview_without_mandatory_replan(native, monkeypatch):
+    from engineering_harness.web import create_app
+    h, _, key, _ = unsuccessful_implementation(native, monkeypatch)
+    root, state = h.state(*key)
+    state['reconciliation_required'] = True
+    state.pop('response_recovery_run', None)
+    h.save(root, state)
+    preview = h.response_recovery_preview(*key)
+    assert preview['stage'] == 'implementation'
+    params = dict(zip(('project', 'kind', 'activity'), key))
+    page = call_ui(create_app(h.home, ROOT), 'activity_view', **params).body.decode()
+    assert 'Review recovery of current stage' in page
+    assert 'Resume and replan remain blocked until it is confirmed' not in page
+    assert 'For a safely stopped, unchanged unsuccessful invocation' in page
+
+
+def test_oa14_completed_error_diagnostics_render_escaped_with_transport_state(native):
+    from engineering_harness.web import create_app
+    h, _, key, Fake, fake = native
+    fake.write_text(fake.read_text().split("print(json.dumps({'type':'turn.completed'")[0] + "\nprint(json.dumps({'type':'error','message':'<stream reset>','code':'stream_closed'}))\nprint(json.dumps({'type':'turn.failed','error':{'message':'Provider ended turn','category':'stream'}}))\n")
+    with pytest.raises(HarnessError, match='provider-failure'):
+        h.next(*key, Fake(), approve)
+    root, state = h.state(*key)
+    execution = read_json(root / 'evidence/runs' / state['active_run'] / 'execution.json')
+    assert execution['events'][-2]['error']['message'] == '<stream reset>'
+    assert execution['events'][-1]['error']['terminal'] is True
+    app = create_app(h.home, ROOT)
+    params = dict(zip(('project', 'kind', 'activity'), key))
+    page = call_ui(app, 'activity_view', **params).body.decode()
+    assert '&lt;stream reset&gt;' in page and '<stream reset>' not in page
+    assert 'stream_closed' in page and 'Provider ended turn' in page
+    assert 'provider terminal: Unknown' in page and 'provider terminal: True' in page
+    assert 'An error report alone does not establish process termination' in page
+    assert 'Provider failure' in page

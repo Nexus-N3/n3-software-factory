@@ -21,6 +21,7 @@ from markdown_it import MarkdownIt
 from markupsafe import Markup
 
 from .workflow import load_backend
+from .request_templates import REQUEST_TEMPLATES
 from .configuration import resolve
 from .presentation import duration, token, usage
 from .process import CONTRACTS
@@ -283,7 +284,7 @@ def create_app(home, process_root, port=8765):
     def page(request, template, status=200, **values):
         from .capacity import status as capacity_status
         return templates.TemplateResponse(request=request, name=template, context={
-            'csrf': capability, 'kinds': KINDS, 'outcomes': OUTCOMES, 'capacity': capacity_status(h.home), **values}, status_code=status)
+            'request_templates': REQUEST_TEMPLATES, 'csrf': capability, 'kinds': KINDS, 'outcomes': OUTCOMES, 'capacity': capacity_status(h.home), **values}, status_code=status)
 
     @app.middleware('http')
     async def boundary(request, call_next):
@@ -706,7 +707,7 @@ def create_app(home, process_root, port=8765):
         executable = action not in {'run', 'ask'} or payload['provider'] == 'simulated' or h.provider_readiness(*key, question=action == 'ask')['available']
         token = ticket(key, action, binding, payload) if executable else None
         return page(request, 'preview.html', url=url, req=req, token=token, action=action, binding=binding,
-                    executable=executable, question_label=question_label)
+                    executable=executable, question_label=question_label, decision_readiness=h.provider_readiness(*key))
 
     def worker_failure(key, message):
         try:

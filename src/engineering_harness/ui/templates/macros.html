@@ -32,7 +32,7 @@
 {% endif %}</dl>
 {% if not execution.reported_model or not execution.reported_reasoning %}<p class="muted">Native execution has not independently reported {{ 'actual model and reasoning' if not execution.reported_model and not execution.reported_reasoning else 'all actual execution settings' }}. Requested settings are authorization inputs.</p>{% endif %}
 <h3>Execution events</h3>
-<ol data-execution-events class="execution-events">{% for event in (execution.events or [])[-40:] %}<li data-event-key="{{ [event.type, event.item_id|default(''), event.seconds]|tojson|forceescape }}"><strong>{{ event.type|replace('.',' ')|human }}{% if event.item_type %} · {{ event.item_type|human }}{% endif %}</strong> · +{{ event.seconds|duration(true) }}{% if event.exit_code is defined %} · exit {{ event.exit_code }}{% endif %}{% if event.duration_seconds is defined %} · duration {{ event.duration_seconds|duration(true) }}{% endif %}{% if event.command %}<pre>{{ event.command }}</pre>{% endif %}{% if event.aggregated_output %}<details><summary>Command output (bounded)</summary><pre>{{ event.aggregated_output }}</pre></details>{% endif %}</li>{% else %}<li>No execution events available yet.</li>{% endfor %}</ol>
+{{ execution_events(execution) }}
 <p data-poll-status role="status"></p>
 <details><summary>Raw execution metadata · technical details</summary><pre data-execution-raw>{{ execution|tojson(indent=2) }}</pre></details>
 {% endmacro %}
@@ -47,4 +47,9 @@
 <li><a href="{{ url }}/documents/{{ document.id }}">{{ document.name }}</a>{% if document.revision %} · Requirements revision {{ document.revision }}{% endif %}
 {% for notice in document.notices %}<small>{{ notice }}</small>{% endfor %}</li>
 {% endfor %}</ul>
+{% endmacro %}
+
+{% macro execution_events(execution) %}
+<ol data-execution-events class="execution-events">{% for event in (execution.events or [])[-40:] %}<li data-event-key="{{ [event.type, event.item_id|default(''), event.seconds]|tojson|forceescape }}"><strong>{{ event.type|replace('.',' ')|human }}{% if event.item_type %} · {{ event.item_type|human }}{% endif %}</strong> · +{{ event.seconds|duration(true) }}{% if event.exit_code is defined %} · exit {{ event.exit_code }}{% endif %}{% if event.duration_seconds is defined %} · duration {{ event.duration_seconds|duration(true) }}{% endif %}{% if event.error is defined or event.type in ['error','turn.failed'] %}<p>Native error · provider terminal: {{ event.error.terminal if event.error is defined and event.error.terminal is defined else 'Unknown' }}. An error report alone does not establish process termination.</p><pre>{{ event.error.message if event.error is defined and event.error.message else 'No error description retained or supplied.' }}</pre>{% if event.error is defined %}{% for field, value in event.error.items() if field not in ['message','terminal'] %}<span>{{ field }}: {{ value }} </span>{% endfor %}{% endif %}{% endif %}{% if event.command %}<pre>{{ event.command }}</pre>{% endif %}{% if event.aggregated_output %}<details><summary>Command output (bounded)</summary><pre>{{ event.aggregated_output }}</pre></details>{% endif %}</li>{% else %}<li>No execution events available yet.</li>{% endfor %}</ol>
+
 {% endmacro %}

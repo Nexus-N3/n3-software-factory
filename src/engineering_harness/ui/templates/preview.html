@@ -8,7 +8,7 @@
 <h2>{{ req.question.text }}</h2>
 {% if question_label %}<p>{{ question_label }}</p>{% endif %}
 {% if req.question.anchor %}<p>{{ req.question.anchor }}</p>{% endif %}
-<p>Approve one {{ 'simulated ' if req.backend=='simulated' else '' }}read-only explanation for this activity. The answer will appear with the activity.</p>
+<p>Approve one {{ 'simulated ' if req.backend=='simulated' else '' }}read-only explanation for this activity. The answer will appear with the activity.</p><p>{{ req.role|human }} · {{ req.backend|provider_label }} · requested {{ req.model }} / {{ req.reasoning }} · limit {{ req.timeout_seconds }} seconds. No repository mutation is authorized.</p>
 {% else %}
 <p class="alert">{% if action in ['run','ask'] %}{% if req.backend=='simulated' %}Simulated specialist invocation.{% else %}Genuine Codex specialist invocation.{% endif %} Approval covers one {{ req.role|human|lower }} run. Progression requires a separate decision.{% else %}Approve this local operation only.{% endif %}</p>
 {% if action=='reconcile' %}
@@ -20,9 +20,9 @@
 <h3>Cumulative repository changes</h3>
 {% if req.cumulative_changes %}<ul>{% for change in req.cumulative_changes %}<li>{{ change.path }} · {{ change.kind }}</li>{% endfor %}</ul>{% else %}<p>No cumulative repository changes observed.</p>{% endif %}
 {% elif action in ['run','ask'] %}<h2>{{ 'Commission a read-only hygiene assessment' if req.purpose=='hygiene' and req.stage=='independent-review' else outcomes.get(req.stage, req.stage|human) }}</h2>
-{% elif action=='recover-response' %}<h2>Recover the current engineering stage</h2><p>{{ req.effect }}</p><p>Failed run {{ req.run }} · stage {{ req.stage|human }}. Process termination and unchanged repository verified.</p><p>Process baseline: <code>{{ req.previous_process }}</code> → <code>{{ req.current_process }}</code></p>
+{% elif action=='recover-response' %}<h2>Recover the current engineering stage</h2><p>{{ req.effect }}</p><p>Failed run {{ req.run }} · stage {{ req.stage|human }} · {{ req.outcome.controller|human }} · {{ req.outcome.transport|human }}. Process termination and unchanged repository verified.</p><p>Process baseline: <code>{{ req.previous_process }}</code> → <code>{{ req.current_process }}</code></p>
 {% elif action=='skip-plan-review' %}<h2>Accept plan and skip independent plan review</h2><p>Independent plan review is recommended.</p><p>{{ req.effect }}</p><p>Plan: {{ req.plan.path }}</p><p>Scope: {{ (req.scope + req.scope_roots)|join(', ') }}</p><p>Validation: {{ req.commands|join('; ') or 'No maintained commands proposed' }}</p><p>Historical findings remain recorded.</p>
-{% elif action=='prepare-git' %}<h2>Prepare the project for implementation</h2><p>{{ 'Initialise Git on' if req.repository.git_initialised is defined and not req.repository.git_initialised else 'Use' }} <code>{{ req.branch }}</code>. Working files and staged changes are preserved.</p>
+{% elif action=='prepare-git' %}<h2>Review Git preparation</h2><p>Authorize local branch preparation only; specialist execution requires separate approval.</p><p>{{ 'Initialise Git on' if req.repository.git_initialised is defined and not req.repository.git_initialised else 'Use' }} <code>{{ req.branch }}</code>. Working files and staged changes are preserved.</p>
 {% elif action=='commit' %}<h2>Commit accepted work locally</h2><p>Branch <code>{{ req.branch }}</code> · {{ req.message }}</p><p>Commit author {{ req.author.name ~ ' <' ~ req.author.email ~ '>' if req.author else 'from repository configuration' }}</p><ul>{% for path in req.paths %}<li><code>{{ path }}</code></li>{% endfor %}</ul><p>Publication and deployment require separate authority.</p>
 {% elif action=='confirm-git-state' %}<h2>Confirm the inspected Git state</h2><p>Branch <code>{{ req.branch or 'not initialised' }}</code> · {{ req.repository.head or 'No commit' }}. This decision records the observed state for the pending operation.</p>{% endif %}
 <dl>
@@ -37,10 +37,13 @@
 {% endif %}
 {% set supplied = req.input_documents + (req.direction | selectattr('documents', 'defined') | map(attribute='documents') | sum(start=[])) %}
 {% if supplied %}<dt>Supplied documents</dt><dd>{% for document in supplied %}<p>{{ document.name }}{% for notice in document.notices %}<small>{{ notice }}</small>{% endfor %}</p>{% endfor %}</dd>{% endif %}
+<dt>Project preparation</dt><dd><p>Project {{ req.activity[0] }} · branch <strong>{{ req.snapshot.branch if req.snapshot else 'Context only' }}</strong></p><p>Git preparation: {{ ('Completed for ' ~ req.git_preparation.branch) if req.git_preparation else 'Not recorded; required before source changes where applicable' }}.</p><p>Project write compatibility: {{ 'Accepted for this invocation' if req.execution and req.execution.target_write_acceptance else 'Not required for read-only/context work' if req.authority!='scoped-write' else 'Simulated fixture; native acceptance required before genuine writes' }}.</p></dd>
+<dt>Engineering readiness</dt><dd>{% set plan = req.validation_proposal.plan %}<p>Implementation plan: {{ plan.path if plan else 'Not yet produced / not applicable' }}{% if plan %} · revision SHA-256 <code>{{ plan.sha256[:12] }}</code>{% endif %}</p><p>Plan assurance: {{ req.plan_review_disposition|human }}.</p>{% for finding in req.findings if finding.kind in ['blocker','regression','risk'] %}<p>{{ finding.id }} · {{ finding.status|human }} · Manager: {{ finding.decision|human }} · {{ finding.recommendation }}{% if finding.rationale %} · {{ finding.rationale }}{% endif %}</p>{% else %}<p>No material findings recorded.</p>{% endfor %}</dd>
+<dt>Specialist execution</dt><dd>{{ req.role|human }} · {{ req.backend|provider_label }} · requested {{ req.model }} / {{ req.reasoning }} · {{ req.timeout_seconds }} seconds.</dd>
 <dt>Provider</dt><dd>{{ req.backend|provider_label }}</dd>
 <dt>Actual repository authority</dt><dd>{{ req.repository_authority }}</dd>
 <dt>Expected outputs</dt><dd>{{ req.outputs|join(', ') }}</dd>
-{% if req.authority=='scoped-write' %}<dt>Working scope</dt><dd>{{ (req.allowed_paths + req.allowed_roots)|join(', ') or 'None' }}</dd>
+{% if req.authority=='scoped-write' %}<dt>Reviewed engineering scope</dt><dd><p>Scope is enforced through approval instructions and observed changes, not OS per-file isolation. Native scoped-write authority covers the repository directory; Git metadata remains protected.</p>{{ (req.allowed_paths + req.allowed_roots)|join(', ') or 'None' }}</dd>
 {% if req.adopted_paths %}<dt>Existing work included in the plan</dt><dd>{{ req.adopted_paths|join(', ') }}</dd>{% endif %}{% endif %}
 {% if req.selected %}<dt>Selected corrections</dt><dd>{% for f in req.selected %}{{ f.evidence if f.direct_correction else f.recommendation }}{% if f.correction_risk %}<small>{{ f.correction_risk }}</small>{% endif %}<br>{% endfor %}</dd>{% endif %}
 <dt>Execution limit</dt><dd>{{ req.timeout_seconds }} seconds</dd>
@@ -67,6 +70,6 @@
 <button class="primary">{{ {'recover-response':'Authorise recovery of current stage','skip-plan-review':'Accept plan and skip independent review','reconcile':'Confirm repository state and resume planning','prepare-git':'Authorise local Git preparation','commit':'Authorise local commit','confirm-git-state':'Confirm Git state'}.get(action, 'Approve and run once') }}</button>{% endif %}
 <a class="button" href="{{ url }}">Cancel</a>
 </form>
-{% else %}<p role="alert">Codex is unavailable for this action. Review execution readiness and obtain a new preview when its requirements are met.</p>{% endif %}
+{% else %}<p role="alert">{{ decision_readiness.next_action }} Review execution readiness and obtain a new preview when its requirements are met.</p>{% endif %}
 </div></div>
 {% endblock %}

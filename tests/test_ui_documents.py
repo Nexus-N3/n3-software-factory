@@ -99,7 +99,8 @@ def test_terminal_lifecycle_across_activity_and_registers(kind, review_stage, ex
                        activity_presentation=activity_presentation, workflow_progress=workflow_progress, human=human, known=known, provider_label=provider_label, provenance_label=provenance_label,
                        duration=duration, token=token, usage=usage, validation_options=Harness.validation_options)
     p = {'id': 'demo', 'repo': None if kind == 'operational-guidance' else '/disposable', 'activities': [s]}
-    common = {'csrf': 'unit-test', 'kinds': KINDS, 'rows': [s], 'all_rows': [s], 'events': [],
+    from engineering_harness.request_templates import REQUEST_TEMPLATES
+    common = {'request_templates': REQUEST_TEMPLATES, 'csrf': 'unit-test', 'kinds': KINDS, 'rows': [s], 'all_rows': [s], 'events': [],
               'request': SimpleNamespace(url=URL('http://127.0.0.1:8765/')), 'number': 1, 'pages': 1}
     pages = [env.get_template('dashboard.html').render(**common, projects=[p], shown_projects=[p],
                 project_number=1, project_pages=1, selected=('', '', ''), busy=False, attention=attention_activities([s])),

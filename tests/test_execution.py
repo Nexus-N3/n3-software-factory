@@ -400,6 +400,8 @@ def test_native_unknown_cleanup_requires_owner_confirmation(native,monkeypatch):
     run=root/'evidence/runs'/s['active_run']
     execution=read_json(run/'execution.json');execution['cleanup_complete']=False
     write_json(run/'execution.json',execution)
+    s['reconciliation_required'] = True  # Simulate unknown cleanup, rather than a safe failure.
+    h.save(root, s)
     observations=[]
     original=workflow.direct_snapshot
     def observe(path):
@@ -669,6 +671,8 @@ def test_b3_ui_native_inspection_and_unknown_recovery(native, monkeypatch):
     execution = read_json(run/'execution.json')
     execution['cleanup_complete'] = False
     write_json(run/'execution.json', execution)
+    state['reconciliation_required'] = True  # Fixture now models unknown termination.
+    h.save(root, state)
     observations = []
     original = workflow.direct_snapshot
     monkeypatch.setattr(workflow, 'direct_snapshot', lambda path: observations.append(path) or original(path))
@@ -755,6 +759,8 @@ def test_b3_cli_explicit_recovery_order(native, monkeypatch, capsys):
     run = root / 'evidence/runs' / state['active_run']
     execution = read_json(run/'execution.json'); execution['cleanup_complete'] = False
     write_json(run/'execution.json', execution)
+    state['reconciliation_required'] = True  # Fixture now models unknown termination.
+    h.save(root, state)
     args = ['--home', str(h.home), '--process-root', str(ROOT), 'activity']
     identity = [key[0], key[2]]
     assert main(args+['reconcile', *identity, '--preview']) == 1
@@ -802,6 +808,8 @@ def test_b3_cli_status_respects_recovery_inspection_order(native, monkeypatch, c
     capsys.readouterr()
     execution['cleanup_complete'] = False
     write_json(run / 'execution.json', execution)
+    state['reconciliation_required'] = True  # Fixture now models unknown termination.
+    h.save(root, state)
     before = (root / 'state.json').read_bytes()
     assert main(args) == 0
     output = capsys.readouterr().out
@@ -872,5 +880,96 @@ time.sleep(30)
     info = h.progress(*key)
     assert info['execution']['outcome'] == 'cancelled'
     assert info['execution']['cleanup_complete']
-    assert info['reconciliation_required']
-    assert h.recovery_readiness(*key)['preview_available']
+    assert not info['reconciliation_required']
+    assert h.response_recovery_preview(*key)['stage'] == 'planning'
+
+
+@pytest.mark.parametrize('ending,expected', [
+    ("print(json.dumps({'type':'turn.completed'}),flush=True)", 'transport-completed'),
+    ("print(json.dumps({'type':'turn.failed','error':{'message':'Native turn failed','code':'stream_closed'}}),flush=True)", 'provider-failure'),
+    ('sys.exit(1)', 'provider-failure'),
+    ('pass', 'incomplete-events'),
+])
+def test_oa14_native_error_is_retained_without_implying_terminal(tmp_path, ending, expected):
+    import json
+    import sys
+    from engineering_harness.execution import supervise
+    transport = tmp_path / 'transport'; transport.mkdir()
+    error = {'type': 'error', 'message': '<native stream interrupted>', 'code': 'stream_reset',
+             'recoverable': True, 'private_reasoning': 'NEVER PERSIST THIS', 'raw': {'password': 'NEVER PERSIST THIS'}}
+    code = ('import json,sys,time\n'
+            + 'print(json.dumps(' + repr(error) + '),flush=True)\n'
+            + 'time.sleep(.12)\n' + ending)
+    progress = []
+    record = supervise([sys.executable, '-c', code], tmp_path, {'PATH': '/usr/bin:/bin'}, '',
+                       transport, transport / 'final.json', timeout=5,
+                       progress=lambda value: progress.append(value))
+    assert record['outcome'] == expected and record['cleanup_complete']
+    event = record['events'][0]
+    assert event['error']['message'] == error['message']
+    assert event['error']['code'] == 'stream_reset' and event['error']['recoverable'] is True
+    assert 'terminal' not in event['error'] and event['seconds'] >= 0
+    assert any(p['outcome'] == 'running' and p['events'] for p in progress)
+    assert 'NEVER PERSIST THIS' not in json.dumps(record)
+    for name in ('progress.json', 'transport.json'):
+        assert json.loads((transport / name).read_text()) == record
+    if ending.startswith('print') and expected == 'provider-failure':
+        assert record['events'][-1]['error']['terminal'] is True
+        assert record['events'][-1]['error']['message'] == 'Native turn failed'
+
+
+def test_oa14_cancel_after_unclassified_error_preserves_actual_outcome(tmp_path):
+    import sys
+    import threading
+    from engineering_harness.execution import supervise
+    transport = tmp_path / 'transport'; transport.mkdir()
+    cancel = threading.Event()
+    def progress(value):
+        if value['events']:
+            assert value['outcome'] in {'running', 'cancelled'}
+            cancel.set()
+    record = supervise([sys.executable, '-c',
+                        'import json,time; print(json.dumps({"type":"error","message":"Connection interrupted"}),flush=True); time.sleep(10)'],
+                       tmp_path, {'PATH': '/usr/bin:/bin'}, '', transport, transport / 'final.json',
+                       timeout=5, cancel=cancel, progress=progress)
+    assert record['outcome'] == 'cancelled' and record['cleanup_complete']
+    assert record['events'][0]['error']['message'] == 'Connection interrupted'
+    assert 'terminal' not in record['events'][0]['error']
+
+
+def test_oa14_error_projection_bounds_and_sensitive_payloads():
+    from engineering_harness.execution import project_event
+    for error in [{'message': 'authorization: Bearer private'}, {'message': 'password=private'},
+                  {'message': 'api_key=private'}, {'code': 'secret-private'}]:
+        event = project_event({'type': 'error', 'error': error}, 40, {})
+        assert 'private' not in str(event)
+        assert 'Withheld' in str(event)
+    event = project_event({'type': 'turn.failed', 'error': {'message': 'm'*10000, 'category': 'c'*1000,
+                          'code': 429, 'retryable': False, 'reasoning': 'NEVER RETAIN',
+                          'raw': {'message': 'NEVER RETAIN'}}}, 40, {})
+    assert len(event['error']['message']) < 4200 and len(event['error']['category']) < 200
+    assert event['error']['code'] == '429' and event['error']['terminal'] is True
+    assert event['error']['retryable'] is False and 'NEVER RETAIN' not in str(event)
+    item = project_event({'type': 'item.completed', 'item': {'type': 'mcp_tool_call',
+                         'error': {'message': 'Tool declined', 'code': 'denied'}}}, 2, {})
+    assert item['item_type'] == 'mcp_tool_call' and item['error']['message'] == 'Tool declined'
+
+
+def test_oa14_error_flood_keeps_existing_event_and_output_bounds(tmp_path):
+    import json
+    import sys
+    from engineering_harness.execution import supervise
+    transport = tmp_path / 'transport'; transport.mkdir()
+    record = supervise([sys.executable, '-c',
+                        'import json; [print(json.dumps({"type":"error","message":str(i)})) for i in range(250)]'],
+                       tmp_path, {'PATH': '/usr/bin:/bin'}, '', transport, transport / 'final.json', timeout=5)
+    assert record['outcome'] == 'incomplete-events'
+    assert len(record['events']) == 200 and record['events'][0]['error']['message'] == '50'
+    assert record['events'][-1]['error']['message'] == '249'
+    # The supervisor still applies the existing aggregate byte limit to error events.
+    other = tmp_path / 'bounded'; other.mkdir()
+    record = supervise([sys.executable, '-c',
+                        'import json; print(json.dumps({"type":"error","message":"x"*2000}))'],
+                       tmp_path, {'PATH': '/usr/bin:/bin'}, '', other, other / 'final.json', timeout=5, limit=1024)
+    assert record['outcome'] == 'output-limit' and record['cleanup_complete']
+    assert len(json.dumps(record)) < 1024
