@@ -1,0 +1,6 @@
+{% extends 'base.html' %}{% block content %}
+<div class="eyebrow"><a href="/projects/{{ compatibility_project }}">{{ compatibility_project }}</a> / Project settings</div>
+<h1>Project settings</h1>
+{% if profile.repo %}<p class="path">Registered repository: {{ profile.repo }}</p><p>Repository identity remains fixed; preparing or changing a repository retains its existing Manager controls.</p>{% else %}<p>Context-only project. No repository resource grants or write compatibility apply.</p>{% endif %}
+{% if profile.repo %}{% include 'project_configuration.html' %}{% endif %}
+{% endblock %}

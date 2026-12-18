@@ -18,7 +18,10 @@ const formatToken = (value, active = true) => value == null ? (active ? 'Pending
 
 // Progressive enhancement: retain the original form and entered values on error.
 // Capture the submitter before disabling buttons, including external action-bar buttons.
-for (const form of document.querySelectorAll('form[method="post"]')) {
+function enhanceForms(root = document) {
+for (const form of root.querySelectorAll('form[method="post"]')) {
+  if (form.dataset.enhanced) continue;
+  form.dataset.enhanced = 'true';
   form.addEventListener('submit', async event => {
     event.preventDefault();
     if (form.dataset.submitting === 'true') return;
@@ -67,7 +70,10 @@ for (const form of document.querySelectorAll('form[method="post"]')) {
         const detail = errorPage.querySelector('[role="alert"], .alert') || errorPage.querySelector('main') || errorPage.body;
         throw new Error(detail?.textContent.trim().slice(0, 2000) || 'The action could not be completed. Review the current state before trying again.');
       }
-      if (response.redirected) { location.assign(response.url); return; }
+      if (response.redirected) {
+        if (form.closest('[data-configuration-content]')) sessionStorage.setItem('factory-configuration-scroll', String(scrollY));
+        location.assign(response.url); return;
+      }
       // Same-origin server-rendered preview; preserve its normal scripts and CSP.
       document.open(); document.write(html); document.close();
     } catch (error) {
@@ -81,6 +87,8 @@ for (const form of document.querySelectorAll('form[method="post"]')) {
     }
   });
 }
+}
+enhanceForms();
 for (const input of document.querySelectorAll('[data-load]')) {
   input.addEventListener('change', async () => {
     const file = input.files[0];
@@ -182,10 +190,17 @@ for (const panel of document.querySelectorAll('[data-progress]')) {
       if (!response.ok) throw new Error('Progress unavailable; retrying.');
       const info = await response.json();
       if (!info || typeof info.status !== 'string') throw new Error('Invalid progress response');
-      if (!['running', 'starting'].includes(info.status)) { location.assign(panel.dataset.progress.replace(/\/progress$/, '')); return; }
+      if (info.status === 'interrupted' && info.workflow_status === 'running') {
+        const headline = document.querySelector('[data-primary-execution]');
+        if (headline) headline.textContent = 'Execution status needs verification';
+        const status = panel.querySelector('[data-poll-status]');
+        if (status) status.textContent = info.observation + ' Use Check interrupted run; no recovery has been performed.';
+        return;
+      }
+      if (!['running', 'starting', 'finalising'].includes(info.status)) { location.assign(panel.dataset.progress.replace(/\/progress$/, '')); return; }
       const headline = document.querySelector('[data-primary-execution]');
       if (headline) headline.textContent = info.cancellation_requested ? 'Cancellation requested · termination pending' :
-        info.status === 'starting' ? 'Preparing authorized invocation' : 'Authorized invocation in progress';
+        info.status === 'starting' ? 'Preparing authorized invocation' : info.status === 'finalising' ? 'Verifying invocation results' : 'Authorized invocation in progress';
       const execution = info.execution || {};
       const usage = execution.usage || {};
       const human = value => String(value ?? 'Unknown').replace(/[-_.]/g, ' ');
@@ -272,4 +287,63 @@ for (const editor of document.querySelectorAll('[data-request-editor]')) {
     edited = false;
   });
 }
+// Project forms are shared by the full settings page and this contextual dialog.
+const projectDialog = document.querySelector('#project-configuration');
+async function openProjectConfiguration(section = 'development-environment') {
+  if (!projectDialog) return;
+  const body = projectDialog.querySelector('[data-configuration-body]');
+  body.textContent = 'Loading project settings…';
+  if (!projectDialog.open) projectDialog.showModal();
+  try {
+    const response = await fetch(projectDialog.dataset.configurationUrl, {credentials:'same-origin'});
+    if (!response.ok) throw new Error('Project settings could not be loaded. Close and use Project settings.');
+    body.innerHTML = await response.text();
+    enhanceForms(body);
+    structuredEnvironment(body);
+    body.querySelector('#' + section)?.scrollIntoView({block:'start'});
+  } catch (error) { body.textContent = error.message; }
+}
+for (const trigger of document.querySelectorAll('[data-project-panel]')) {
+  trigger.addEventListener('click', event => {
+    if (!projectDialog) return;
+    event.preventDefault();
+    sessionStorage.setItem('factory-configuration-focus', trigger.id || 'project-environment-button');
+    sessionStorage.setItem('factory-configuration-scroll', String(scrollY));
+    openProjectConfiguration(trigger.dataset.projectPanel);
+  });
+}
+if (projectDialog) {
+  projectDialog.addEventListener('close', () => {
+    const url = new URL(location.href); url.searchParams.delete('configuration'); history.replaceState(null,'',url);
+    const y = sessionStorage.getItem('factory-configuration-scroll');
+    if (y != null) scrollTo(0,Number(y));
+    document.getElementById(sessionStorage.getItem('factory-configuration-focus') || 'project-environment-button')?.focus({preventScroll:true});
+  });
+  if (new URL(location.href).searchParams.get('configuration') === 'open') openProjectConfiguration();
+}
+function structuredEnvironment(root = document) {
+  for (const original of root.querySelectorAll('[data-resource-rows]')) {
+    if (original.dataset.enhanced) continue;
+    original.dataset.enhanced = 'true';
+    const variables = original.name === 'variables';
+    let entries;
+    try { entries = variables ? Object.entries(JSON.parse(original.value)) : original.value.split('\n').filter(Boolean).map(v=>['',v]); }
+    catch (_) { continue; }
+    const editor = document.createElement('div'); editor.className='resource-rows';
+    const rows = document.createElement('div'); editor.append(rows);
+    const sync = () => { const pairs=[...rows.children].map(row=>[...row.querySelectorAll('input')].map(i=>i.value.trim()));
+      original.value = variables ? JSON.stringify(Object.fromEntries(pairs.filter(p=>p[0] && p[1])),null,2) : pairs.map(p=>p[0]).filter(Boolean).join('\n'); };
+    const addRow = (key='',value='') => {
+      const row=document.createElement('div'); row.className='resource-row';
+      for (const [label,text] of (variables ? [['Resource variable',key],['Canonical resource path',value]] : [['Canonical path',value]])) {
+        const field=document.createElement('input'); field.type='text';field.value=text;field.setAttribute('aria-label',label);field.addEventListener('input',sync);row.append(field);
+      }
+      const remove=document.createElement('button');remove.type='button';remove.textContent='Remove';remove.addEventListener('click',()=>{row.remove();sync();});row.append(remove);rows.append(row);
+    };
+    entries.forEach(pair=>addRow(...pair));
+    const add=document.createElement('button');add.type='button';add.textContent=variables?'Add resource variable':'Add path';add.addEventListener('click',()=>addRow());editor.append(add);
+    original.hidden=true; original.after(editor);
+  }
+}
+structuredEnvironment();
 })();

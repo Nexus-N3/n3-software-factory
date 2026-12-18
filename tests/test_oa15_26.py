@@ -621,4 +621,4 @@ def test_environment_save_rejects_unapproved_request_and_stales_invocation(setup
         h.next(*key, backend, change_during_approval)
     assert h.state(*key)[1]['runs'] == []
     assert (h.project_dir('demo')/'evidence/development-environment').is_dir()
-    assert 'Project development environment' in call_ui(app, 'settings', project='demo').body.decode()
+    assert 'Project development environment' in call_ui(app, 'project_settings', project='demo').body.decode()

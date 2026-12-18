@@ -1,50 +1,12 @@
-{% extends 'base.html' %}{% from 'macros.html' import csrf_field %}{% block content %}
-<div class="eyebrow">Local configuration</div><h1>Settings</h1>
-<p>Approve installed Codex compatibility before commissioning specialist work. Each project also requires accepted write-profile evidence before implementation.</p>
+{% extends 'base.html' %}{% from 'macros.html' import csrf_field, configuration_context %}{% block content %}
+<div class="eyebrow">Local configuration</div><h1>Factory Settings</h1>
+<p>Approve installed Codex compatibility before commissioning specialist work. Project resources and write access are managed in Project settings.</p>
 <section class="panel" id="codex-capacity"><h2>Codex account status</h2><p>{{ capacity.message }}</p><p>Last successful status check: {{ capacity.last_success|when or 'None' }}. Result at the time checked, shared across projects; no automatic refresh.</p>
 {% if capacity.attempted_at %}<p>Last check attempted: {{ capacity.attempted_at|when }}.</p>{% endif %}
 {% if capacity.provider_blocked %}<p class="alert">Provider reports a usage or spending restriction.</p>{% endif %}
 {% for window in capacity.windows %}<p{% if window.low %} class="alert"{% endif %}><strong>{{ window.bucket }} · {{ 'Five-hour window' if window.minutes==300 else 'Weekly window' if window.minutes==10080 else (window.minutes|string ~ ' minutes') if window.minutes else window.window }}: {{ window.remaining_percent }}% remaining</strong> · resets {{ window.resets_at|when or 'Unavailable' }}{% if window.low %} · Low capacity{% endif %}</p>{% endfor %}
 <form method="post" action="/settings/codex/capacity">{{ csrf_field(csrf) }}<button>Check Codex account status</button><small>Uses existing native authentication and the supported diagnostic RPC. Starts no specialist invocation.</small></form></section>
-<section class="panel"><h2>{{ 'Project write compatibility · ' ~ compatibility_project if compatibility_project else 'Codex compatibility' }}</h2>
-{% if compatibility_project %}<p><a href="/settings">Installed Codex compatibility</a> · <a href="/projects/{{ compatibility_project }}">Back to project</a></p>{% endif %}
-<p><strong>{{ compatibility.status|compatibility_label }}</strong> · {% if compatibility.status=='approved' %}Review and approve each invocation separately.{% elif compatibility.status=='awaiting-acceptance' %}Review and approve the successful assessment.{% elif compatibility.status in ['failed','incomplete','unavailable'] %}Open the checks below to see what needs attention.{% elif compatibility_project %}Prepare Git for the reviewed plan, then verify this project’s write access.{% else %}Verify the installed Codex before commissioning native work.{% endif %}</p>
-<details><summary>Installed version and assessment history</summary><dl class="execution-metrics">
-<div><dt>Detected Codex version</dt><dd>{{ compatibility.identity.version if compatibility.identity else 'Unavailable' }}</dd></div>
-<div><dt>Compatibility status</dt><dd>{{ compatibility.status|compatibility_label }}</dd></div>
-<div><dt>Latest assessment</dt><dd>{% if compatibility.assessment %}{{ compatibility.assessment.result|human }} · {{ compatibility.assessment.assessed_at|when }}<small>{{ compatibility.assessment.checks|selectattr('result','equalto','passed')|list|length }} of {{ compatibility.assessment.checks|length }} checks passed</small>{% else %}No assessment recorded{% endif %}</dd></div>
-<div><dt>Last owner acceptance</dt><dd>{% if compatibility.last_accepted %}Codex {{ compatibility.last_accepted.version }} · {{ compatibility.last_accepted.at|when }}<small>{{ compatibility.last_accepted.reason }}</small>{% else %}None recorded{% endif %}</dd></div>
-</dl><p>{{ compatibility.reason }}</p></details>
-<form method="post" action="/settings/codex/verify">{{ csrf_field(csrf) }}<input type="hidden" name="project" value="{{ compatibility_project }}"><button>{{ 'Verify project write profile' if compatibility_project else 'Verify installed Codex compatibility' }}</button><small>Local diagnostics use disposable resources and do not start a model turn.</small></form>
-{% if compatibility.assessment %}<details id="compatibility-details"><summary>Compatibility checks, evidence and limitations</summary>{% for check in compatibility.assessment.checks %}<p><strong>{{ check.name }} · {{ check.result|human }}</strong><small>{{ check.detail }}</small></p>{% endfor %}{% for limitation in compatibility.assessment.limitations %}<p>{{ limitation }}</p>{% endfor %}<details><summary>Assessment evidence</summary><pre>{{ compatibility.assessment|tojson(indent=2) }}</pre></details></details>{% endif %}
-{% if compatibility.status=='awaiting-acceptance' %}<form method="post" action="/settings/codex/accept"><fieldset><legend>{{ 'Accept project write compatibility · ' ~ compatibility_project if compatibility_project else 'Accept installed Codex compatibility' }}</legend><p>Assessment {{ compatibility.assessment.id }} · {{ compatibility.assessment.assessed_at|when }} · {{ compatibility.assessment.result|human }}. Acceptance covers this assessment only; it authorizes no specialist invocation or repository mutation.</p>{{ csrf_field(csrf) }}<input type="hidden" name="project" value="{{ compatibility_project }}"><input type="hidden" name="assessment" value="{{ compatibility.assessment.id }}"><label>Owner reason<input name="reason" required></label><label>Type ACCEPT to approve this assessment only<input name="acceptance" required pattern="ACCEPT"></label><button>{{ 'Accept project write compatibility' if compatibility_project else 'Accept installed Codex compatibility' }}</button></fieldset></form>{% endif %}
-</section>
-{% if compatibility_project %}
-<section class="panel" id="development-environment"><h2>Project development environment · {{ compatibility_project }}</h2>
-<p>Configure installed resources for engineering and documentation specialists. Operational guidance retains context-only access. Saving approves these read-only grants; it does not install packages or authorise an invocation.</p>
-<p><a href="/projects/{{ compatibility_project }}">Back to project</a> · Setup and provisioning procedures: <code>docs/onboarding.md</code>, Project development environments.</p>
-<form method="post" action="/settings/environment/save">{{ csrf_field(csrf) }}
-<input type="hidden" name="project" value="{{ compatibility_project }}"><input type="hidden" name="revision" value="{{ environment_config.revision }}">
-<label>Executable search directories (one canonical absolute directory per line)<textarea name="path" rows="3">{{ environment_config.path|join('\n') }}</textarea></label>
-<label>Approved external dependency read locations (one canonical absolute path per line)<textarea name="dependency_reads" rows="3">{{ dependency_reads|join('\n') }}</textarea></label>
-<p class="muted">Grant the narrow runtime root as well as adding its bin directory to the search path. Project .venv, venv and node_modules remain read-only. System /usr/bin and /bin remain available; no host environment is inherited.</p>
-<label>Resource location variables (JSON object)<textarea name="variables" rows="3">{{ environment_config.variables|tojson(indent=2) }}</textarea></label>
-<p class="muted">Supported path hints: VIRTUAL_ENV, PYTHONPATH, NODE_PATH, PLAYWRIGHT_BROWSERS_PATH, PUPPETEER_EXECUTABLE_PATH, CYPRESS_CACHE_FOLDER, XDG_CACHE_HOME, npm_config_cache, PIP_CACHE_DIR, OPENSSL_CONF, SSL_CERT_FILE, SSL_CERT_DIR, FONTCONFIG_FILE, FONTCONFIG_PATH. Values must be existing canonical paths under approved resources. Unset transient caches use invocation scratch.</p>
-<label>Runtime/tool diagnostics (executable names, one per line; runs --version only)<textarea name="tools" rows="3">{{ environment_config.tools|join('\n') }}</textarea></label>
-<label>Human provisioning files (exact repository-relative paths, one per line)<textarea name="provisioning_files" rows="3">{{ environment_config.provisioning_files|join('\n') }}</textarea></label>
-<p class="muted">Only changes already within the reviewed engineering scope can be accepted through provisioning continuation. Other source, Git or scope changes require the existing revision/reconciliation process.</p>
-<label>Outstanding provisioning / setup notes<textarea name="provisioning" rows="4">{{ environment_config.provisioning }}</textarea></label>
-<label>Manager reason, including confirmation of in-place resource updates<input name="reason" required></label>
-<label>Type APPROVE to approve these resource grants and invalidate earlier environment previews<input name="approval" pattern="APPROVE" required autocomplete="off"></label>
-<button class="primary">Save approved environment</button></form>
-<h3>Restricted execution diagnostics · {{ environment.status|human }}</h3>
-{% if environment.error %}<p class="alert">{{ environment.error }}</p>{% endif %}
-<p>Host resolution identifies an installed executable. Only the restricted checks below establish startup inside the boundary. Package completeness and browser launch still need project verification. Missing tools or provisioning are not inferred to be ready.</p>
-<form method="post" action="/settings/environment/diagnose">{{ csrf_field(csrf) }}<input type="hidden" name="project" value="{{ compatibility_project }}"><label class="check"><input type="checkbox" name="confirmation" value="yes" required>Run the configured tools with --version inside the read-only native boundary. No model invocation or package installation.</label><button>Run restricted environment diagnostics</button></form>
-{% if environment.assessment %}<p>{{ 'Current evidence' if environment.current else 'Historical evidence — environment changed; run diagnostics again' }} · {{ environment.assessment.assessed_at|when }}</p>
-{% for check in environment.assessment.checks %}<p><strong>{{ check.name }}</strong> · host {{ 'available' if check.host_available else 'missing' }} · restricted {{ check.result }}</p><pre>{{ check.output }}</pre>{% endfor %}
-<details><summary>Environment diagnostic evidence and approved paths</summary><pre>{{ environment.assessment|tojson(indent=2) }}</pre></details>{% endif %}
-</section>{% endif %}
+{% include 'compatibility_panel.html' %}
 <details class="panel"><summary>Factory and specialist defaults</summary><p>Bundled model support: {{ config.catalog_provenance.source }}. Authenticated account availability: {{ config.catalog_provenance.account_availability }}. Unsupported stored choices require an explicit correction; there is no substitution.</p>
 <form method="post" action="/settings">{{ csrf_field(csrf) }}<input type="hidden" name="revision" value="{{ config.settings.revision }}">
 <fieldset><legend>Factory defaults</legend>{{ choices('factory', config.settings.factory, false) }}</fieldset>

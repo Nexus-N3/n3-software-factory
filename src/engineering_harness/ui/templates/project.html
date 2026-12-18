@@ -2,7 +2,7 @@
 {% from 'macros.html' import csrf_field, table, history, pager, document_picker, document_list %}
 {% block content %}
 <div class="eyebrow"><a href="/">Projects</a> / {{ project.id }}</div>
-<div class="heading"><h1>{{ project.id }}</h1>{% if not commission %}<button class="primary" data-dialog="create-activity">Commission work</button>{% endif %}</div>
+<div class="heading"><h1>{{ project.id }}</h1><a class="button" href="/projects/{{ project.id }}/settings">Project settings</a>{% if not commission %}<button class="primary" data-dialog="create-activity">Commission work</button>{% endif %}</div>
 {% if commission %}
 <section class="panel" id="commission-work"><h2>Commission a new activity</h2>{{ activity_form() }}</section>
 {% else %}
@@ -11,7 +11,7 @@
 <p class="path">{{ project.repo or 'Context-only project' }}</p>
 {% if project.documents %}<section class="panel"><h2>Project documents</h2>{{ document_list(project.documents, '/projects/' ~ project.id) }}</section>{% endif %}
 <section class="panel"><h2>Project activities</h2>
-{% if project.repo %}<details><summary>Repository and write compatibility</summary><p><a href="/settings?project={{ project.id }}">Project write compatibility and development environment</a></p>{% if baseline %}<p>Recorded branch {{ baseline.branch or 'Git preparation pending' }}{% if baseline.head %} · <code>{{ baseline.head[:12] }}</code>{% endif %}</p>{% endif %}</details>{% endif %}
+{% if project.repo %}<details><summary>Repository and write compatibility</summary><p><a href="/projects/{{ project.id }}/settings">Project write compatibility and development environment</a></p>{% if baseline %}<p>Recorded branch {{ baseline.branch or 'Git preparation pending' }}{% if baseline.head %} · <code>{{ baseline.head[:12] }}</code>{% endif %}</p>{% endif %}</details>{% endif %}
 <form method="get"><label>Find activity<input name="search" value="{{ search }}"></label><button>Search</button></form>
 {{ table(rows) }}{{ pager(request, number, pages) }}
 </section>

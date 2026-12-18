@@ -29,8 +29,9 @@ from .process import CONTRACTS
 from .documents import encoded_documents, document_body, PROVENANCE_MARKERS
 from .repository import codex_repository
 from .storage import HarnessError, digest, identifier, read_json, read_text, safe_path, sha, uid
-from .workflow import (Harness, GROUPS, FINAL, RESPONSE_DIAGNOSTIC_FILES, active_finding,
+from .workflow import (Harness, GROUPS, FINAL, RESPONSE_DIAGNOSTIC_FILES, RUN_ARTIFACTS, active_finding,
                        correction_decisions_pending, unresolved, finding_status, plan_accepted)
+from .workflow import manager_disposed
 
 ASSETS = Path(__file__).parent / 'ui'
 MAX_BODY = 25_000_000
@@ -187,7 +188,7 @@ def workflow_progress(state, running=False):
         steps.append({'id': stage, 'title': 'Hygiene assessment' if hygiene and stage == 'independent-review' else stage.replace('-', ' ').capitalize(),
                       'state': 'skipped' if skipped else 'executed' if run else '', 'current': current,
                       'detail': 'Skipped by Manager' if skipped or stage == 'plan-review' and state.get('plan_review_disposition') == 'skipped-by-manager' else
-                                ('Last run: ' + run['outcome'].replace('-', ' ')) if run else 'No recorded execution'})
+                                ('Clarification resolved · awaiting continuation' if stage == state['stage'] and state['status']=='awaiting' and run['outcome']=='needs-clarification' else 'Last run: ' + run['outcome'].replace('-', ' ')) if run else 'No recorded execution'})
     closed = state['status'] == 'closed'
     abandoned = state['status'] == 'abandoned'
     steps.append({'id': 'closure', 'title': 'Closure', 'state': 'completed' if closed else 'abandoned' if abandoned else '',
@@ -323,7 +324,7 @@ def controls(state, running=False, fixture=False):
         return ['replan', 'transfer'] if status == 'closed' and kind == 'documentation' else []
     actions = ['abandon']
     if status in {'paused', 'blocked'}:
-        if not state.get('reconciliation_required'):
+        if not state.get('reconciliation_required') and not (status=='blocked' and Harness.clarification(state)):
             actions += ['resume']
     if status != 'paused':
         actions += ['pause']
@@ -358,7 +359,7 @@ def create_app(home, process_root, port=8765):
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.mount('/assets', StaticFiles(directory=ASSETS / 'static'), name='assets')
     templates = Jinja2Templates(directory=ASSETS / 'templates')
-    templates.env.filters.update(markdown=markdown, when=when, finding_status=finding_status,
+    templates.env.filters.update(markdown=markdown, when=when, document_id=digest, finding_status=finding_status,
                                  activity_presentation=activity_presentation, workflow_progress=workflow_progress,
                                  human=human, known=known, provider_label=provider_label,
                                  duration=duration, token=token, usage=usage, validation_options=Harness.validation_options,
@@ -431,8 +432,8 @@ def create_app(home, process_root, port=8765):
         return f'/projects/{p}/{k}/{a}'
 
     def raw(key):
-        # Read-only atomic state snapshot. Do not call state(), which reconciles
-        # interrupted runs and is only safe with the controller lock held.
+        # Read-only atomic state snapshot with web path validation.
+        # Interruption recovery is available only through the explicit guarded command.
         p, k, a = key
         key_path(key)
         path = safe_path(h.home, f'projects/{p}/{GROUPS[k]}/{a}/state.json')
@@ -466,6 +467,8 @@ def create_app(home, process_root, port=8765):
 
     def rows_and_events(projects):
         rows = [s for p in projects for s in activities(p['id'])]
+        for state in rows:
+            state['manager_position'] = h.current_activity(state['project'],state['kind'],state['id'])
         events = [{**e, 'record_id': e.get('id'), 'project': s['project'], 'kind': s['kind'], 'id': s['id'], 'status': s['status']} for s in rows for e in timeline(s, [])]
         return rows, sorted(events, key=lambda e: e['at'], reverse=True)
 
@@ -571,12 +574,24 @@ def create_app(home, process_root, port=8765):
             'Content-Disposition': 'attachment; filename="' + name + '"',
             'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
 
+    @app.get('/projects/{project}/{kind}/{activity}/evidence/{run}/{name}')
+    def retained_evidence(request: Request, project: str, kind: str, activity: str, run: str, name: str):
+        root,state = raw((project,kind,activity))
+        if name not in RUN_ARTIFACTS or run not in {r['id'] for r in state['runs']}:
+            raise HarnessError('Unknown retained execution artifact')
+        path = safe_path(root,f'evidence/runs/{identifier(run)}/{name}')
+        with path.open('rb') as handle:
+            data = handle.read(32_000_001)
+        if len(data)>32_000_000:
+            raise HarnessError('Artifact exceeds full export bound; retained evidence remains in the private workspace')
+        return Response(data,media_type='application/octet-stream',headers={'Content-Disposition':f'attachment; filename="{name}"'})
+
     @app.get('/projects/{project}/{kind}/{activity}', response_class=HTMLResponse)
-    def activity_view(request: Request, project: str, kind: str, activity: str, report: str = '', compare: str = '', document_page: int = 1):
+    def activity_view(request: Request, project: str, kind: str, activity: str, report: str = '', compare: str = '', document_page: int = 1, current: bool = False):
         key = (project, kind, activity)
         root, s = raw(key)
         docs = reports(root, s)
-        evidence = h.invocation_history(*key)
+        evidence = h.invocation_history(*key, include_evidence=False)
         evidence_revisions = {}
         for run in evidence:
             if 'final-response.bin' in run['diagnostics']:
@@ -594,8 +609,9 @@ def create_app(home, process_root, port=8765):
                              'sha': sha(content.encode()), 'content': content, 'preformatted': True, 'revision': 1})
             for name, artifact in run['evidence'].items():
                 rel = 'evidence/runs/' + run['id'] + '/' + name
-                content = artifact['text']
-                if artifact['truncated']:
+                selected_artifact = h.invocation_artifact(*key, run['id'], name) if report == digest(rel) else artifact
+                content = selected_artifact['text']
+                if selected_artifact['truncated']:
                     content += '\n[Display truncated at 200,000 characters]'
                 evidence_revisions[name] = evidence_revisions.get(name, 0) + 1
                 docs.append({'id': digest(rel), 'path': rel, 'name': name,
@@ -605,6 +621,8 @@ def create_app(home, process_root, port=8765):
         chosen = next((d for d in docs if d['id'] == report), None) if report else None
         if report and chosen is None:
             raise HarnessError('Unknown report revision')
+        if not chosen and not current and s.get('clarifications') and s['runs'] and s['runs'][-1]['id'] == s['clarifications'][-1]['run']:
+            chosen = next((d for d in docs if d['path'] == s['clarifications'][-1]['answer']), None)
         if not chosen and s['artifacts']:
             latest_run = next((r['id'] for r in reversed(s['runs']) if r['stage'] != 'clarification'), None)
             current = [rec for rec in s['artifacts'].values() if rec.get('run') == latest_run]
@@ -625,7 +643,7 @@ def create_app(home, process_root, port=8765):
         revisions = [d for d in docs if chosen and d['logical'] == chosen['logical']]
         feedback = [f for f in s['feedback'] if not f.get('document') or any(d['path'] == f['document'] for d in revisions)]
         doc_runs = {d['path'].split('/')[-2] for d in revisions if d['logical'] != 'requirements.md'}
-        findings = [f for f in s['findings'] if s.get('purpose') == 'hygiene' or f.get('origin')
+        findings = [f for f in s['findings'] if s.get('purpose') == 'hygiene' or f.get('origin') or manager_disposed(f)
                     or f['decision'] == 'pending' or not chosen or chosen['logical'] in {'acceptance-review.md', 'closure-report.md'}
                     or f['run'] in doc_runs or f.get('resolution_run') in doc_runs]
         snapshot = s.get('expected_snapshot')
@@ -638,19 +656,16 @@ def create_app(home, process_root, port=8765):
         pages = document_pages(document_body(chosen['content'])) if chosen and not chosen.get('preformatted') else [chosen['content'] if chosen else '']
         document_page = max(1, min(len(pages), document_page))
         uncommissioned = not any(d['action'] == 'approve-run' for d in s['decisions'])
-        clarification = s.get('clarification_request')
-        if not clarification and s['status'] == 'blocked' and s['runs'] and s['runs'][-1]['outcome'] == 'needs-clarification':
-            clarification = {'run': s['runs'][-1]['id'], 'summary': s['message']}
-        questions = [d for d in docs if clarification and d['path'].split('/')[-2] == clarification['run']]
-        review_eligible = False
-        if s['status'] == 'awaiting':
-            try:
-                h.review_bypass_preview(*key)
-                review_eligible = True
-            except HarnessError:
-                pass
+        position = h.current_activity(*key)
+        clarification = position['request']
+        questions = [d for d in docs if clarification and d['path'].split('/')[-2] == clarification['run'] and d['group'] != 'Execution evidence']
+        review_eligible = (s['status'] == 'awaiting' and s['stage'] in {
+            'doc-review', 'guide-review', 'independent-review', 'acceptance'}
+            and not unresolved(s) and not correction_decisions_pending(s)
+            and not s.get('reconciliation_required') and not s.get('git_operation_pending'))
         provider = 'codex' if progress.get('provider', '').startswith('codex') or readiness['available'] else 'simulated'
-        return page(request, 'activity.html', config=config, effective=effective, readiness=readiness, progress=progress,
+        return page(request, 'activity.html', position=position, config=config, effective=effective, readiness=readiness, progress=progress,
+                    selected_exchange=next((e for e in s.get('clarifications',[]) if chosen and e['answer']==chosen['path']),None),
                     assurance=document_assurance(root, s, chosen, docs),
                     document_content=pages[document_page-1], document_page=document_page, document_count=len(pages),
                     cd_command='cd ' + shlex.quote(profile['repo']) if snapshot else None,
@@ -716,11 +731,26 @@ def create_app(home, process_root, port=8765):
 
     @app.get('/settings', response_class=HTMLResponse)
     def settings(request: Request, project: str = ''):
+        if project:
+            return RedirectResponse('/projects/'+identifier(project)+'/settings',303)
+        from .compatibility import status
+        return page(request,'settings.html',config=h.execution_settings(),compatibility=status(h.home),
+                    compatibility_project='',home=str(h.home),process=str(h.process_root))
+
+    @app.get('/projects/{project}/settings', response_class=HTMLResponse)
+    def project_settings(request: Request, project: str, activity: str = '', kind: str = 'engineering', report: str = '', overlay: bool = False):
         from .compatibility import status, environment_status
-        target = str(codex_repository(h.profile(project))) if project else None
+        profile = h.profile(project)
+        target = str(codex_repository(profile)) if profile['repo'] else None
+        activity_context = None
+        if activity:
+            root,state = raw((project,kind,activity))
+            if report and not any(d['id']==report for d in reports(root,state)):
+                raise HarnessError('Unknown activity document context')
+            activity_context = {'activity':activity,'kind':kind,'report':report}
         environment = None
         environment_config = None
-        if project:
+        if target:
             from .configuration import ENVIRONMENT_DEFAULT
             profile = h.profile(project)
             environment_config = profile.get('development_environment', ENVIRONMENT_DEFAULT)
@@ -728,14 +758,27 @@ def create_app(home, process_root, port=8765):
                 environment = environment_status(h, project)
             except (HarnessError, OSError, ValueError) as exc:
                 environment = {'status':'verification-required', 'current':False, 'assessment':None, 'error':str(exc)}
-        return page(request, 'settings.html', environment=environment, environment_config=environment_config,
+        return page(request, 'project_configuration.html' if overlay and target else 'project_settings.html', profile=profile,
+                    activity_context=activity_context, environment=environment, environment_config=environment_config,
                     dependency_reads=h.profile(project).get('dependency_reads', []) if project else [],
                     config=h.execution_settings(), compatibility=status(h.home, target),
                     compatibility_project=project, home=str(h.home), process=str(h.process_root))
 
+    def configuration_return(fields):
+        project = identifier(fields['project']) if fields.get('project') else ''
+        if fields.get('activity'):
+            key = (project,fields.get('kind',''),fields['activity'])
+            root,state = raw(key)
+            report = fields.get('report','')
+            if report and not any(d['id']==report for d in reports(root,state)):
+                raise HarnessError('Unknown activity document context')
+            return key_path(key) + '?' + urlencode({'report':report,'configuration':'open'})
+        return '/projects/'+project+'/settings' if project else '/settings'
+
     @app.post('/settings/environment/save')
     def save_environment(request: Request):
         f = request.state.fields
+        destination = configuration_return(f)
         if f.get('approval') != 'APPROVE':
             raise HarnessError('Explicit Manager approval of development resource grants required')
         value = {'revision':int(f.get('revision', '-1')), 'path':f.get('path', '').splitlines(),
@@ -744,25 +787,27 @@ def create_app(home, process_root, port=8765):
         with h.guard():
             h.save_project_environment(f.get('project', ''), value, f.get('dependency_reads', '').splitlines(),
                                        value['revision'], f.get('reason', ''))
-        return RedirectResponse('/settings?project='+identifier(f['project'])+'#development-environment', 303)
+        return RedirectResponse(destination,303)
 
     @app.post('/settings/environment/diagnose')
     def diagnose_environment(request: Request):
         f = request.state.fields
+        destination = configuration_return(f)
         if f.get('confirmation') != 'yes':
             raise HarnessError('Explicit local diagnostic request required')
         with h.guard():
             h.environment_diagnostics(f.get('project', ''))
-        return RedirectResponse('/settings?project='+identifier(f['project'])+'#development-environment', 303)
+        return RedirectResponse(destination,303)
 
     @app.post('/settings/codex/verify')
     def verify_codex(request: Request):
         from .compatibility import assess
         project = request.state.fields.get('project', '')
+        destination = configuration_return(request.state.fields)
         with h.guard():
             target = str(codex_repository(h.profile(project))) if project else None
             assess(h.home, target) if target else assess(h.home)
-        return RedirectResponse('/settings' + ('?project=' + project if project else ''), 303)
+        return RedirectResponse(destination,303)
 
     @app.post('/settings/codex/capacity')
     def refresh_capacity(request: Request):
@@ -775,13 +820,14 @@ def create_app(home, process_root, port=8765):
     def accept_codex(request: Request):
         from .compatibility import accept
         f = request.state.fields
+        destination = configuration_return(f)
         if f.get('acceptance') != 'ACCEPT':
             raise HarnessError('Explicit owner compatibility acceptance required')
         project = f.get('project', '')
         with h.guard():
             target = str(codex_repository(h.profile(project))) if project else None
             accept(h.home, f.get('assessment', ''), f.get('reason', ''), target)
-        return RedirectResponse('/settings' + ('?project=' + project if project else ''), 303)
+        return RedirectResponse(destination,303)
 
     @app.post('/settings')
     def save_settings(request: Request):
@@ -831,6 +877,8 @@ def create_app(home, process_root, port=8765):
                 question = None
                 if action == 'ask':
                     question = {'text': f.get('text',''), 'anchor': f.get('anchor','')}
+                    if f.get('followup'):
+                        question['followup'] = identifier(f['followup'])
                     if f.get('report') and f.get('reference_kind') != 'none':
                         doc = next((d for d in reports(root, state) if d['id'] == f['report'] and d['sha'] == f.get('sha')), None)
                         if not doc:
@@ -870,8 +918,16 @@ def create_app(home, process_root, port=8765):
                 req = method(*key)
                 binding = req['digest']; payload = None
             elif action == 'confirm-provisioning':
-                req = h.provisioning_preview(*key)
+                payload = {'resolve':f.get('resolve')=='yes'}
+                req = h.provisioning_preview(*key, **payload)
+                binding = req['digest']
+            elif action == 'resolve-clarification':
+                req = h.resolution_preview(*key)
                 binding = req['digest']; payload = None
+            elif action == 'environment-proposal':
+                payload = {'exchange_run':f.get('exchange','')}
+                req = h.environment_proposal(*key, **payload)
+                binding = req['digest']
             elif action == 'skip-review':
                 req = h.review_bypass_preview(*key)
                 binding = req['digest']; payload = None
@@ -935,11 +991,14 @@ def create_app(home, process_root, port=8765):
             if not entry or entry[0] != key or busy():
                 raise HarnessError('Expired/used preview or another invocation is active')
             _, action, binding, payload = entry
-            if action in {'reconcile', 'recover-response', 'skip-plan-review', 'skip-review', 'confirm-provisioning'}:
+            if action in {'reconcile', 'recover-response', 'skip-plan-review', 'skip-review', 'confirm-provisioning','resolve-clarification','environment-proposal'}:
                 with h.guard():
                     method = {'reconcile': h.reconcile, 'recover-response': h.recover_response,
-                              'skip-plan-review': h.bypass_plan_review, 'skip-review': h.bypass_review, 'confirm-provisioning': h.confirm_provisioning}[action]
-                    method(*key, binding, f.get('reason', ''))
+                              'skip-plan-review': h.bypass_plan_review, 'skip-review': h.bypass_review, 'confirm-provisioning': h.confirm_provisioning, 'resolve-clarification':h.resolve_clarification, 'environment-proposal':h.accept_environment_proposal}[action]
+                    if action == 'environment-proposal':
+                        method(*key,payload['exchange_run'],binding,f.get('reason',''))
+                    else:
+                        method(*key, binding, f.get('reason', ''), **(payload or {}))
                 return RedirectResponse(url, 303)
             worker.update(key=key, error=None, error_run=None, startup=(payload or {}).get('startup'))
             worker['future'] = executor.submit(execute, key, action, binding, payload)
@@ -964,6 +1023,8 @@ def create_app(home, process_root, port=8765):
             elif op == 'edit-initial':
                 h.edit_initial(*key, text, int(f.get('version', '-1')), documents=uploads(f),
                                keep_documents=[name[5:] for name, value in f.items() if name.startswith('keep-') and value == 'yes'])
+            elif op == 'classify-clarification':
+                h.classify_clarification(*key, {k:f.get(k,'') for k in ('kind','subject','instructions')}, int(f.get('version','-1')), reason)
             elif op == 'respond-clarification':
                 h.respond_to_clarification(*key, text, int(f.get('version', '-1')), documents=uploads(f))
             elif op == 'select-context':
@@ -1008,7 +1069,7 @@ def create_app(home, process_root, port=8765):
                     raise HarnessError('Process-stop statement must identify the invocation and execution evidence')
                 h.confirm_processes_stopped(*key, reason, expected_run=f['run'], expected_execution_digest=f['execution_digest'])
             elif op == 'recover':
-                h.state(*key)  # lock ensures only interrupted state is reconciled
+                h.recover_interrupted(*key)
             elif op in {'replan','revise'}:
                 if op == 'revise':
                     h.replan(*key, reason, objective=text, documents=uploads(f))

@@ -256,6 +256,21 @@ class CodexBackend:
             properties['resolved'] = {**strings, 'maxItems': 0}
         if request['stage'] == 'plan-review':
             properties['reviewed_test_commands'] = strings
+        if request.get('manager_guidance'):
+            properties['manager_requests'] = {'type':'array','maxItems':1,'items':{
+                'type':'object','additionalProperties':False,
+                'properties':{'kind':{'type':'string','enum':['answer','decision','human-action']},
+                              'subject':{'type':'string','enum':['general','environment','dependencies']},
+                              'instructions':string}, 'required':['kind','subject','instructions']}}
+        if request.get('factory_context'):
+            properties['action_references'] = strings
+            properties['environment_proposals'] = {'type':'array','maxItems':1,'items':{
+                'type':'object','additionalProperties':False,'properties':{
+                    'reason':string, 'path':strings, 'dependency_reads':strings,
+                    'variables':{'type':'array','items':{'type':'object','additionalProperties':False,
+                        'properties':{'name':string,'path':string},'required':['name','path']}},
+                    'tools':strings, 'provisioning_files':strings,'provisioning':string},
+                'required':['reason','path','dependency_reads','variables','tools','provisioning_files','provisioning']}}
         return {"type": "object", "additionalProperties": False, "properties": properties,
                 "required": list(properties)}
 
@@ -266,10 +281,27 @@ class CodexBackend:
                 "revision", "specialist_instructions", "context", "prior_reports", "repo",
                 "scope", "scope_roots", "allowed_paths", "allowed_roots", "adopted_paths", "protected", "owner_paths",
                 "findings", "selected", "feedback", "notes", "direction", "manager_instructions", "question", "git_preparation",
-                "input_documents", "related_activity", "ordinary_correction",
+                "input_documents", "related_activity", "ordinary_correction", "factory_context", "factory_help", "environment_diagnostic", "manager_guidance",
                 "delivery_paths", "delivery_source", "allow_local_validation", "timeout_seconds",
                 "model", "reasoning", "test_commands", "validation_proposal", "validation_provenance", "dependency_reads", "development_environment", "environment_resources", "test_execution", "restrictions")
         context = {k: request[k] for k in keys if k in request}
+        if request.get('factory_context'):
+            # Keep exact full inputs in approval evidence, but send a bounded,
+            # relevant selection to an explanation rather than every run log.
+            names = ['implementation-plan.md','plan-review.md','implementation-report.md','corrections-report.md','review.md']
+            context['objective'] = request['objective'][:16000] + ('\n[Requirements excerpt; exact revision retained]' if len(request['objective'])>16000 else '')
+            context['context'] = {name:text[:6000] for name,text in list(request.get('context',{}).items())[:4]}
+            context['prior_reports'] = {name:text[:8000] + ('\n[Excerpt; full retained report available]' if len(text)>8000 else '')
+                for name,text in request.get('prior_reports',{}).items() if name in names}
+            context['input_documents'] = [{**d,'text':d.get('text','')[:6000], 'excerpt':len(d.get('text',''))>6000}
+                                          for d in request.get('input_documents',[])[:6]]
+            context['direction'] = [{k:(v[:4000] if isinstance(v,str) else v) for k,v in d.items() if k not in {'documents','document_text'}}
+                                    for d in request.get('direction',[])[-8:]]
+            context['question'] = {**request['question']}
+            if 'document_text' in context['question']:
+                text = context['question']['document_text']
+                context['question'].update(document_text=text[:24000],document_excerpt=len(text)>24000)
+            context['context_selection'] = 'Current controller facts, selected question document, recent Manager direction and relevant engineering report excerpts. Full immutable inputs remain in the approved request.'
         context['visual_inputs'] = [{'name': asset['name'], 'label': asset.get('label', 'Supporting image')}
                                     for asset in request.get('document_visuals', [])]
         context['activity_changes'] = [{k: entry[k] for k in ('path', 'kind')}
@@ -285,6 +317,14 @@ class CodexBackend:
             'environment': 'Use the approved development_environment and read-only dependency resources. Installed environments and shared caches are not source-write authority. If manifests do not exist, create them within reviewed scope and record missing provisioning as needs-clarification with exact human setup steps. Do not install packages or use networking. Human provisioning is recorded through the existing activity provisioning approval before separately approved continuation; do not repeat planning merely because dependencies were unavailable. Plan Markdown, including Manager amendments, does not override structured scope, adopted paths, validation selection or fixed permissions. Report conflicts for Manager revision/replan.',
             'corrections': 'A selected Manager correction can describe a symptom without source paths. Determine the affected code, correct and verify the issue within the existing reviewed outcome and scope. If it requires new objectives, architecture, risk or authority, change nothing and return needs-clarification with a recommendation for separate commissioning or reassessment. Independent reviewers must establish resolution from actual evidence.',
         }
+        if request.get('manager_guidance'):
+            context['response_contract']['manager_requests'] = ('Use [] unless requesting needs-clarification. Return at most one classified Manager request: answer, decision or human-action. '
+                'For dependency provisioning use human-action/dependencies and precise human installation instructions. This does not authorise installation or new permissions.')
+        if request.get('factory_context'):
+            context['response_contract']['operational_help'] = ('Answer concisely using factory_context as the current authoritative observation; reports are historical evidence. '
+                'Cite evidence. Never invent navigation, controls, completed work or readiness. Return action_references using only available factory_context.actions IDs. '
+                'Return environment_proposals=[] unless the Manager asks for configuration assistance; any proposal must give exact narrow existing paths, resource variables and a reason. '
+                'Proposals and references grant no authority. The Manager separately approves configuration, diagnostics and engineering work.')
         if hygiene_assessment(request):
             context['response_contract']['hygiene'] = (
                 'Perform an independent, read-only hygiene assessment of the registered project within the Manager’s '
@@ -368,11 +408,30 @@ def hygiene_assessment(request):
 
 
 def validate_result(result, request):
-    if not isinstance(result, dict) or set(result) - {"outcome", "artifacts", "findings", "resolved", "scope", "scope_roots", "adopted_paths", "changes", "summary", "usage", "proposed_test_commands", "reviewed_test_commands"}:
+    if not isinstance(result, dict) or set(result) - {"outcome", "artifacts", "findings", "resolved", "scope", "scope_roots", "adopted_paths", "changes", "summary", "usage", "proposed_test_commands", "reviewed_test_commands", "manager_requests", "action_references", "environment_proposals"}:
         raise ResponseContractError('Unknown or malformed result fields', '$')
     if len(json.dumps(result, ensure_ascii=False).encode()) > 4_000_000:
         raise ResponseContractError('Result exceeds local content bound', '$')
     from .validation import commands
+    from .manager import manager_request
+    requests = result.get('manager_requests', [])
+    if not isinstance(requests,list) or len(requests)>1 or (requests and (result.get('outcome')!='needs-clarification' or request['stage']=='clarification')):
+        raise ResponseContractError('Manager requests belong to a specialist clarification outcome', '$/manager_requests')
+    for value in requests:
+        try:
+            manager_request(value)
+        except HarnessError as exc:
+            raise ResponseContractError(str(exc),'$/manager_requests') from exc
+    for field in ('action_references','environment_proposals'):
+        values = result.get(field,[])
+        if not isinstance(values,list) or len(values) > (12 if field=='action_references' else 1) or values and request['stage']!='clarification':
+            raise ResponseContractError('Invalid operational assistance metadata', '$/'+field)
+    if any(not isinstance(v,str) or len(v)>80 for v in result.get('action_references',[])):
+        raise ResponseContractError('Invalid action reference','$/action_references')
+    for value in result.get('environment_proposals',[]):
+        if (not isinstance(value,dict) or set(value)!={'reason','path','dependency_reads','variables','tools','provisioning_files','provisioning'}
+                or not isinstance(value['reason'],str) or not value['reason'].strip() or len(json.dumps(value))>16000):
+            raise ResponseContractError('Invalid environment proposal','$/environment_proposals')
     for field, stage in [('proposed_test_commands', 'planning'), ('reviewed_test_commands', 'plan-review')]:
         if field in result:
             if request['stage'] != stage:

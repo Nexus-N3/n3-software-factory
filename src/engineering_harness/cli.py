@@ -80,6 +80,15 @@ def status(root, state, harness=None):
     print(f"{state['project']} / {state['kind']} / {state.get('display_name', state['id'])} ({state['id']})")
     print(f"Stage: {state['stage']} | Status: {state['status']}")
     print(state['message'])
+    if harness is not None:
+        current = harness.current_activity(state['project'],state['kind'],state['id'])
+        if current['next_action'] in current['actions']:
+            action = current['actions'][current['next_action']]
+            print(f"Next: {action['label']}. {action['why']} {action['effect']}")
+        if state['status']=='running':
+            print(current['execution'].get('observation',''))
+            print('Source observation is deferred until execution stops and termination is established.')
+            return
     print(f"Requirements revision {state['revision']} | {root / 'requirements.md'}")
     print(f"Reports ({len(state['artifacts'])} current; earlier revisions retained):")
     for name, info in sorted(state['artifacts'].items()):
@@ -149,13 +158,13 @@ def parser():
     recent.add_argument("--limit", type=int, default=10)
     for group, kind in KINDS.items():
         sub = groups.add_parser(group).add_subparsers(dest="action", required=True, metavar="ACTION")
-        actions = ["create", "seal", "status", "next", "findings", "decide", "revise", "replan", "pause", "resume", "close", "abandon", "proceed", "feedback", "feedback-status", "note", "progress", "cancel", "history", "reconcile", "confirm-stopped", "readiness", "validation"]
+        actions = ["create", "seal", "status", "next", "findings", "decide", "revise", "replan", "pause", "resume", "close", "abandon", "proceed", "feedback", "feedback-status", "note", "progress", "cancel", "history", "reconcile", "confirm-stopped", "readiness", "validation", "recover"]
         if group == "docs":
             actions.append("transfer")
         if group == "ops":
             actions += ["help", "review"]
         if group == "activity":
-            actions += ["ask", "direction", "owner-finding", "prepare-git", "commit", "confirm-git-state", "recover-response", "skip-plan-review"]
+            actions += ["ask", "direction", "owner-finding", "prepare-git", "commit", "confirm-git-state", "recover-response", "skip-plan-review", "confirm-provisioning", "resolve-clarification", "respond-clarification", "classify-clarification"]
         sub.metavar = "{" + ",".join(actions) + "}"
         for action in actions:
             cmd = sub.add_parser(action, aliases=["feedback-disposition"] if action == "feedback-status" else [])
@@ -183,10 +192,19 @@ def parser():
                 cmd.add_argument("--run", required=True, help="exact active invocation identity from progress")
             if action == "confirm-stopped":
                 cmd.add_argument("--reason", required=True)
-            if action in {"reconcile", "recover-response", "skip-plan-review"}:
+            if action in {"reconcile", "recover-response", "skip-plan-review", "confirm-provisioning", "resolve-clarification"}:
                 cmd.add_argument("--preview", action="store_true")
                 cmd.add_argument("--digest", help="digest of the inspected repository reconciliation preview")
                 cmd.add_argument("--reason")
+            if action == 'confirm-provisioning':
+                cmd.add_argument('--resolve',action='store_true',help='explicitly combine resolution when prerequisites are complete')
+            if action in {'respond-clarification','classify-clarification'}:
+                cmd.add_argument('--version',type=int,required=True)
+                cmd.add_argument('--text',required=True)
+            if action == 'classify-clarification':
+                cmd.add_argument('--request-kind',choices=['answer','decision','human-action'],required=True)
+                cmd.add_argument('--subject',choices=['general','environment','dependencies'],required=True)
+                cmd.add_argument('--reason',required=True)
             if action in {"next", "ask"}:
                 cmd.add_argument("--preview", action="store_true")
                 cmd.add_argument("--backend", "--provider", dest="backend", choices=["simulated", "codex"], default="codex" if action == "ask" else "simulated")
@@ -259,10 +277,14 @@ def main(argv=None):
             while True:
                 info = h.progress(*key)
                 print(json.dumps(info, indent=2), flush=True)
-                if not args.watch or info['status'] != 'running':
+                if not args.watch or info['status'] not in {'running', 'starting', 'finalising'}:
                     return 0
                 time.sleep(1)
         with h.guard():
+            if args.group in KINDS and args.action == 'recover':
+                root, state = h.recover_interrupted(args.project, KINDS[args.group], args.activity)
+                status(root, state)
+                return 0
             if args.group == "settings":
                 if args.action.startswith('environment-'):
                     from .compatibility import environment_status
@@ -324,7 +346,22 @@ def main(argv=None):
                 return 0
             key = (args.project, KINDS[args.group], args.activity)
             action = args.action
-            if action == "create":
+            if action == 'respond-clarification':
+                h.respond_to_clarification(*key,args.text,args.version)
+            elif action == 'classify-clarification':
+                h.classify_clarification(*key,{'kind':args.request_kind,'subject':args.subject,'instructions':args.text},args.version,args.reason)
+            elif action in {'confirm-provisioning','resolve-clarification'}:
+                options = {'resolve':args.resolve} if action=='confirm-provisioning' else {}
+                inspect = h.provisioning_preview if action=='confirm-provisioning' else h.resolution_preview
+                apply = h.confirm_provisioning if action=='confirm-provisioning' else h.resolve_clarification
+                proposal = inspect(*key,**options)
+                print(json.dumps(proposal,indent=2))
+                if args.preview:
+                    return 0
+                if args.digest!=proposal['digest'] or not args.reason or not sys.stdin.isatty() or input('Type APPROVE to record this decision only: ').strip()!='APPROVE':
+                    raise HarnessError('Current preview digest, rationale and explicit Manager approval required')
+                apply(*key,args.digest,args.reason,**options)
+            elif action == "create":
                 print(h.create(*key, args.requirements, display_name=args.name, objective=args.objective,
                                documents=local_documents(args.document), related_activity=getattr(args, 'related_activity', None),
                                purpose='hygiene' if getattr(args, 'hygiene', False) else None))

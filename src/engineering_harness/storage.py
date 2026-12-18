@@ -135,6 +135,22 @@ def lock(path):
         os.close(fd)
 
 
+def lock_busy(path):
+    """Observe an existing guard without creating files or changing records."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return False
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return False
+        except BlockingIOError:
+            return True
+    finally:
+        os.close(fd)
+
+
 def private_root(path):
     path = Path(path).expanduser().resolve()
     path.mkdir(parents=True, exist_ok=True, mode=0o700)

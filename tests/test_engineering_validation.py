@@ -260,6 +260,7 @@ const enabled = {tagName:'BUTTON',disabled:false}, unavailable = {tagName:'BUTTO
 const submitter = {name:'action',value:'decide'};
 let feedback = null, endpoint = '/projects/demo/engineering/test/action';
 const form = {dataset:{}, fields:[['reason','Keep my entered reason']], elements:[enabled,unavailable],
+ closest:()=>null,
  getAttribute: name => endpoint, setAttribute:(name,value) => form[name]=value,
  removeAttribute:name => delete form[name], querySelector:() => feedback, append:node => feedback=node,
  addEventListener:(name,callback) => callbacks[name]=callback};

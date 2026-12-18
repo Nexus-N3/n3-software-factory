@@ -97,7 +97,7 @@ def test_terminal_lifecycle_across_activity_and_registers(kind, review_stage, ex
     env = Environment(loader=FileSystemLoader(ASSETS / 'templates'), autoescape=True)
     env.filters.update(markdown=markdown, when=when, finding_status=finding_status,
                        activity_presentation=activity_presentation, workflow_progress=workflow_progress, human=human, known=known, provider_label=provider_label, provenance_label=provenance_label,
-                       duration=duration, token=token, usage=usage, validation_options=Harness.validation_options)
+                       duration=duration, token=token, usage=usage, validation_options=Harness.validation_options, document_id=lambda value:value)
     p = {'id': 'demo', 'repo': None if kind == 'operational-guidance' else '/disposable', 'activities': [s]}
     from engineering_harness.request_templates import REQUEST_TEMPLATES
     common = {'request_templates': REQUEST_TEMPLATES, 'csrf': 'unit-test', 'kinds': KINDS, 'rows': [s], 'all_rows': [s], 'events': [],
@@ -109,6 +109,7 @@ def test_terminal_lifecycle_across_activity_and_registers(kind, review_stage, ex
     activity = env.get_template('activity.html').render(**common, s=s, url='/projects/demo/' + kind + '/lifecycle',
                docs=[], chosen=None, comparison=None, diff=None, snapshot=None, running=False,
                documents=[], revisions=[], feedback=[], timeline=[], controls=allowed,
+               position={'objective':'Fixture objective','stage':s['stage'],'message':s['message'],'environment':{},'execution':{},'readiness':{},'actions':{}},
                correction_selected=False, findings=[], worker_error=None, progress={}, evidence=[], readiness={'reasons': [], 'compatibility': 'Disabled'})
     pages.append(activity)
     label = {'closed': 'Accepted', 'ready': 'Awaiting closure', 'abandoned': 'Abandoned'}[lifecycle]

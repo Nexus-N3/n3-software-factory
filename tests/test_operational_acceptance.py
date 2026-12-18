@@ -269,12 +269,13 @@ def test_starting_lifecycle_does_not_claim_process_started(native):
     run = root / 'evidence/runs' / state['active_run']
     from engineering_harness.storage import write_json
     write_json(run / 'transport/progress.json', {'outcome': 'starting', 'events': []})
-    info = h.progress(*key)
-    assert info['status'] == 'starting' and info['cancellation_supported']
-    from engineering_harness.web import create_app
-    app = create_app(h.home, ROOT)
-    params = dict(zip(('project', 'kind', 'activity'), key))
-    html = call_ui(app, 'activity_view', **params).body.decode()
+    with h.guard():
+        info = h.progress(*key)
+        assert info['status'] == 'starting' and info['cancellation_supported']
+        from engineering_harness.web import create_app
+        app = create_app(h.home, ROOT)
+        params = dict(zip(('project', 'kind', 'activity'), key))
+        html = call_ui(app, 'activity_view', **params).body.decode()
     primary = html.split('<summary>Raw execution metadata')[0]
     for label in ('Input tokens', 'Output tokens', 'Repository changes', 'Reported actual model', 'Reported actual reasoning'):
         assert label not in primary

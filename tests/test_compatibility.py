@@ -123,7 +123,7 @@ def test_cli_and_ui_owner_acceptance(installed,setup,monkeypatch,capsys):
     create_app=pytest.importorskip('engineering_harness.web').create_app
     app=create_app(h.home,ROOT)
     screen=call_ui(app,'settings').body.decode()
-    assert '0.177.4' in screen and 'Awaiting approval' in screen and 'accepted write-profile evidence' in screen
+    assert '0.177.4' in screen and 'Awaiting approval' in screen and 'Project resources and write access' in screen
     with pytest.raises(HarnessError,match='Explicit owner'):
         call_ui(app,'accept_codex',{'assessment':value['id'],'reason':'No statement'})
     assert call_ui(app,'accept_codex',{'assessment':value['id'],'reason':'Accept synthetic test result','acceptance':'ACCEPT'}).status_code==303

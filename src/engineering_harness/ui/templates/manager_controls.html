@@ -1,13 +1,29 @@
 {% from 'macros.html' import csrf_field, document_picker %}
+{% from 'macros.html' import manager_action %}
 {% if clarification and not running %}
-<section class="panel attention" id="clarification-response"><h2>Awaiting clarification · Manager response required</h2>
-<p>{{ clarification.summary }}</p>
-{% for d in clarification_documents %}<details open><summary>Outstanding questions · {{ d.name }}</summary><article class="markdown document-reading">{{ d.content|markdown }}</article></details>{% endfor %}
+<section class="panel attention" id="clarification-response"><h2>{{ 'Human action required' if clarification.kind=='human-action' else 'Awaiting clarification · Manager response required' }}</h2>
+<p>{{ clarification.summary }}</p><small>Original {{ clarification.stage|human|lower }} request · {{ clarification.run }}. The stage and reviewed work are retained.</small>
+{% if clarification.instructions %}<article class="markdown request-instructions">{{ clarification.instructions|markdown }}</article>{% endif %}
+{% if clarification.kind=='human-action' %}
+<p>Perform the supplied external instructions with your own authority. The Factory does not install dependencies or broaden permissions.</p>
+<ol class="human-action-steps">{% for step in position.human_action.steps %}<li><strong>{{ step.label }}</strong> · {{ 'Completed' if step.complete else 'Outstanding' }}
+{% if not step.complete and step.action in position.actions %}<p>{{ position.actions[step.action].why }} {{ position.actions[step.action].effect }}</p>{{ manager_action(step.action,position.actions[step.action],url,s.project,csrf) }}{% endif %}</li>{% endfor %}</ol>
+{% if position.human_action.provisioned %}<p class="success">Provisioning already accepted. Complete the remaining actions; do not approve provisioning again.</p>{% endif %}
+{% if position.human_action.ready %}{{ manager_action('resolve',position.actions.resolve,url,s.project,csrf) }}{% else %}<p>After the outstanding prerequisites are complete, explicitly resolve this request. A separate approval is required to continue specialist work.</p>{% endif %}
+{% else %}
 <form method="post" action="{{ url }}/action">{{ csrf_field(csrf) }}<input type="hidden" name="action" value="respond-clarification"><input type="hidden" name="version" value="{{ s.approval_version }}">
-<label>Your answers<textarea name="text" required maxlength="16000" rows="6"></textarea></label>
+<label>{{ 'Manager decision and rationale' if clarification.kind=='decision' else 'Your answers' }}<textarea name="text" required maxlength="16000" rows="8"></textarea></label>
 {{ document_picker('Supporting clarification documents (optional)') }}
-<p>The original requirements remain unchanged. Review and authorise the subsequent invocation separately.</p>
-<button class="primary">Record clarification response</button></form></section>{% endif %}
+<p>Recording this response explicitly resolves the question. Requirements remain unchanged; review and authorise any subsequent invocation separately.</p>
+<button class="primary">Record clarification response</button></form>
+{% endif %}
+<details><summary>Original specialist reports</summary>{% for d in clarification_documents %}<a class="button" href="{{ url }}?report={{ d.id }}#document-viewer">{{ d.name }}</a>{% endfor %}</details>
+{% if not clarification.structured %}<details><summary>This request requires an action rather than an answer</summary>
+<form method="post" action="{{ url }}/action">{{ csrf_field(csrf) }}<input type="hidden" name="action" value="classify-clarification"><input type="hidden" name="version" value="{{ s.approval_version }}"><input type="hidden" name="kind" value="human-action">
+<label>Required action<select name="subject"><option value="dependencies">Install dependencies</option><option value="environment">Prepare environment resources</option><option value="general">Other human action</option></select></label>
+<label>Instructions from the specialist<textarea name="instructions" rows="6" required maxlength="12000">{{ clarification.summary }}</textarea></label>
+<label>Reason for classifying this legacy request<textarea name="reason" required rows="4"></textarea></label><button>Record human-action request</button></form></details>{% endif %}
+</section>{% endif %}
 {% if not running and s.status=='awaiting' %}
 {% if uncommissioned %}<details class="panel" id="initial-request"><summary>Edit initial request · before first authorisation</summary>
 <form method="post" action="{{ url }}/action">{{ csrf_field(csrf) }}<input type="hidden" name="action" value="edit-initial"><input type="hidden" name="version" value="{{ s.approval_version }}">

@@ -49,6 +49,8 @@ text=sys.stdin.read()
 req=json.loads(text.split("\\n\\n",1)[1])
 # All authority is in approved request; this fixture does not implement a sandbox.
 result={"outcome":"completed","artifacts":{n:"Trusted fake report" for n in req["outputs"]},"summary":"Synthetic native transport","findings":[],"resolved":[]}
+if req.get('manager_guidance'): result['manager_requests']=[]
+if req.get('factory_context'): result.update(action_references=[],environment_proposals=[])
 if req['stage']=='planning': result['scope']=['demo.py']
 if req['stage']=='planning':
  result['proposed_test_commands']=[]
@@ -274,7 +276,7 @@ time.sleep(30)
     def progress(event):
         seen.append(event['outcome'])
         if (repo/'child-pid.txt').exists():
-            assert h.progress(*key)['status']=='running'
+            assert h.progress(*key)['status'] in {'running','finalising'}
             h.cancel(*key)
     b.progress=progress
     with pytest.raises(HarnessError,match='cancelled'): h.next(*key,b,approve)
@@ -308,7 +310,9 @@ def test_native_renames_and_interrupted_reconciliation(native):
     # evidence, block, and require explicit owner adoption rather than resume.
     s['status']='running';s['native_run']=True;s['active_run']=s['runs'][-1]['id']
     write_json(root/'state.json',s)
-    recovered=h.state(*key)[1]
+    assert h.state(*key)[1]['status']=='running'  # reads preserve incomplete records
+    with h.guard():
+        recovered=h.recover_interrupted(*key)[1]
     assert recovered['status']=='blocked' and recovered['reconciliation_required']
     assert recovered['native_baseline']==s['native_baseline']
     assert (repo/'new.py').exists() and not (repo/'demo.py').exists()
@@ -739,7 +743,7 @@ def test_b3_ui_known_drift_and_evidence_navigation(native, monkeypatch):
     selected = digest('evidence/runs/' + run['id'] + '/changes.json')
     html = call_ui(app, 'activity_view', report=selected, **params).body.decode()
     assert 'Execution evidence' in html and 'git_unchanged' in html
-    assert 'Complete approval and configuration evidence' in html
+    assert 'request.json' in html and 'Open evidence' in html
     html = call_ui(app, 'preview', {'action':'reconcile'}, **params).body.decode()
     token = re.search('name="ticket" value="([^"]+)"', html)[1]
     call_ui(app, 'approve', {'ticket':token,'approval':'APPROVE','reason':'Adopt observed drift'}, **params)
@@ -997,6 +1001,8 @@ def test_new_manifests_then_human_provisioning_preserve_completed_work(native):
     (repo/'package-lock.json').write_text('{"lockfileVersion":3}\n')
     proposal = h.provisioning_preview(*key)
     h.confirm_provisioning(*key, proposal['digest'], 'Human installed declared dependencies from the approved package source')
+    assert h.state(*key)[1]['status']=='blocked'
+    h.respond_to_clarification(*key,'Human installed declared dependencies; the original request is satisfied',h.state(*key)[1]['approval_version'])
     request = h.preview(*key, Fake())
     assert request['stage'] == 'implementation' and request['scope'] == before['scope']
     assert request['direction'][-1]['text'].startswith('Human installed')

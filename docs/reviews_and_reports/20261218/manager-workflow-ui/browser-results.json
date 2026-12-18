@@ -1,0 +1,27 @@
+[
+  {
+    "initial": {
+      "pageHeight": 3627,
+      "requestTop": 1025.84375,
+      "openQuestions": 0
+    }
+  },
+  {
+    "keyboard": "Escape closed the overlay and restored trigger focus"
+  },
+  {
+    "environment_save": "Returned to the same activity and reopened project dialog with the selected resource persisted"
+  },
+  {
+    "approval": {
+      "height": 1393,
+      "decisionTop": 659.515625,
+      "openEvidence": 0,
+      "containsLockfile": true
+    }
+  },
+  {
+    "resolved": "Same implementation stage; clarification absent; no continuation launched",
+    "narrow": "720px viewport without horizontal page overflow"
+  }
+]

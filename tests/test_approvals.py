@@ -64,7 +64,9 @@ def test_malformed_result_and_recovery(setup, backend):
     advance(h,key,backend,1)
     root,s=h.state(*key)
     s['status']='running'; s['active_run']='interrupted-run';write_json(root/'state.json',s)
-    assert h.state(*key)[1]['status']=='blocked'
+    assert h.state(*key)[1]['status']=='running'  # reads never perform recovery
+    with h.guard():
+        assert h.recover_interrupted(*key)[1]['status']=='blocked'
     h.resume(*key,'Inspected interrupted run; no source changes')
     assert h.state(*key)[1]['stage']=='plan-review'
 

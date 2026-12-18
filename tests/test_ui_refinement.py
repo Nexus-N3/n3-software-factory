@@ -269,7 +269,7 @@ def test_b3_settings_and_bound_worker(setup):
     assert run['started'] and run['finished']
     with pytest.raises(HarnessError, match='Expired/used'):
         call_ui(app, 'approve', {'ticket': token, 'approval': 'APPROVE'}, **params)
-    assert 'Complete approval and configuration evidence' in call_ui(app, 'activity_view', **params).body.decode()
+    assert 'request.json' in call_ui(app, 'activity_view', **params).body.decode()
 
 
 def test_b3_preview_stale_settings_and_guarded_save(setup):
@@ -521,7 +521,7 @@ def test_progress_endpoint_and_response_policy_during_controller_lock(setup):
         assert "connect-src 'self'" in result.headers['content-security-policy']
         assert result.headers['cache-control'] == 'no-store'
         info = json.loads(result.body)
-        assert info['status'] == 'running' and info['elapsed_seconds'] >= 0
+        assert info['status'] == 'starting' and info['elapsed_seconds'] >= 0  # no supervisor identity published yet
         assert info['execution']['events'] == [{'type': 'turn.started'}]
         write_json(run / 'transport/progress.json', {'outcome': 'running', 'events': [{'type': 'item.completed'}]})
         assert json.loads(asyncio.run(response()).body)['execution']['events'] == [{'type': 'item.completed'}]

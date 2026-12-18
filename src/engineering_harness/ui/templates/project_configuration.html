@@ -1,0 +1,7 @@
+{% from 'macros.html' import csrf_field, configuration_context %}
+<div data-configuration-content>
+<h2>Project settings · {{ compatibility_project }}</h2>
+{% if activity_context %}<p>These controls belong to this project. Closing returns to the current activity. Each action retains its own approval.</p>{% endif %}
+{% include 'environment_panel.html' %}
+{% include 'compatibility_panel.html' %}
+</div>

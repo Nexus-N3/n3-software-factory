@@ -135,3 +135,22 @@ button:disabled{opacity:.6;cursor:not-allowed}
 .badge.cancelled,.badge.interrupted{background:#403423;color:var(--amber)}
 .badge.starting{background:#203859;color:#b1d1ff}
 @media(max-width:650px){.approval>dl{display:block}.approval>dl>dt{margin-top:16px}}
+
+/* Shared Manager interactions preserve the Nexus identity and decision hierarchy. */
+.current-position .actions{margin:12px 0}.current-position>p{max-width:100ch}
+.current-position .attention{padding:10px 14px}.inline-action{display:inline-block;margin:8px 8px 8px 0}
+.configuration-dialog{width:min(1200px,96vw);max-height:92dvh;padding:0 24px 24px}
+.dialog-actions{position:sticky;top:0;z-index:2;display:flex;align-items:center;justify-content:space-between;gap:12px;background:var(--panel);padding:16px 0;border-bottom:1px solid var(--line)}
+.dialog-actions h2{margin:0}.configuration-dialog .panel{margin-top:16px}
+textarea{min-height:110px;font-size:14px;line-height:1.55}input,select{font-size:14px}
+label:has(textarea){max-width:100%}.approval-decision{position:relative;background:var(--panel);padding:16px;border:1px solid var(--line);border-radius:8px;z-index:2}
+.approval-decision textarea{min-height:120px}.request-instructions{max-height:32vh;overflow:auto;padding:8px}
+.human-action-steps>li{padding:12px 4px;border-bottom:1px solid var(--line)}
+.resource-row{display:flex;align-items:center;gap:8px;margin:6px 0}.resource-row input{min-width:0;flex:1}.resource-row button{flex:none}.resource-rows{padding:8px 0}
+.explanation-context{border-left:3px solid var(--blue);padding:12px;margin:12px 0}.explanation-context small{margin-bottom:10px}
+#document-viewer,#current-position,#development-environment,#write-compatibility{scroll-margin-top:160px}
+@media(max-width:650px){.resource-row{flex-wrap:wrap}.resource-row input{flex-basis:100%}.configuration-dialog{padding:0 12px 12px}.approval-decision{position:static}.dialog-actions{flex-wrap:wrap}textarea{min-height:130px}}
+
+.next-required{margin:12px 0}.next-required button,.next-required .button{background:#6945b8;border-color:#b9a2ff;color:white}
+
+.provisioning-summary{max-height:18rem;overflow:auto}
