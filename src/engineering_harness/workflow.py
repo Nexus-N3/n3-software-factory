@@ -13,12 +13,13 @@ from .storage import (HarnessError, identifier, relative_path, safe_path, privat
                       digest, sha, read_text, read_json, write_json, write_text)
 from .repository import (snapshot, apply_fixture_changes, fixture_required, FIXTURE, validate_changes,
                          project_root, directory_identity, ENVIRONMENT_DIRS, candidate_changes, prepare_git,
-                         accepted_commit, git_read)
+                         accepted_commit, git_read, deliver_document_files)
 from .process import load_process, CONTRACTS, WORKFLOWS
 from .backends import validate_result, CodexBackend, load_backend as disabled_load_backend
 from .repository import codex_repository, direct_snapshot, direct_evidence, direct_diff, observed_changes
 from .execution import same_process, terminate_supervisor
 from .documents import document_inputs, encoded_documents, local_documents, prepare_documents, retain_documents
+from .documents import document_body, PROVENANCE_MARKERS
 
 GROUPS = {"engineering": "activities", "documentation": "documentation", "operational-guidance": "operations"}
 BLOCKERS = {"blocker", "regression"}
@@ -299,6 +300,7 @@ class Harness:
              "baseline": snap, "expected_snapshot": snap, "protected": snap["dirty"] if snap else [],
              "scope": [], "plan_reviewed": False, "plan_binding": None, "findings": [], "artifacts": {},
              "decisions": [], "events": [], "runs": [], "notes": [], "active_run": None, "feedback": []}
+        s['initial_draft'] = True
         if purpose == 'hygiene':
             s.update(purpose=purpose, stage='independent-review', message='Review the scope of the read-only hygiene assessment')
         if text:
@@ -337,7 +339,25 @@ class Harness:
         write_text(path, text)
         write_text(root / "requirements.md", text)
         s["requirements_hash"] = sha(data)
-        self.event(s, "requirements-sealed", revision=s["revision"], reason=reason, sha256=s["requirements_hash"])
+        self.event(s, "requirements-draft-saved" if s.get('initial_draft') else "requirements-sealed",
+                   revision=s["revision"], reason=reason, sha256=s["requirements_hash"])
+
+    def edit_initial(self, project, kind, activity, text, expected_version, *, documents=(), keep_documents=()):
+        root, state = self.state(project, kind, activity)
+        if (state['approval_version'] != expected_version or state['status'] != 'awaiting'
+                or any(d['action'] == 'approve-run' for d in state['decisions'])):
+            raise HarnessError('Initial editing requires current, uncommissioned requirements')
+        if not text.strip() or len(text.encode()) > 1_000_000:
+            raise HarnessError('Requirements must contain 1–1,000,000 bytes')
+        current = [d for d in state.get('documents', []) if d['revision'] == state['revision']]
+        if set(keep_documents) - {d['id'] for d in current}:
+            raise HarnessError('Unknown supporting document')
+        prepared = prepare_documents(documents)
+        state['initial_draft'] = True
+        self._seal(root, state, text, 'Manager edited uncommissioned request')
+        state.setdefault('documents', []).extend({**d, 'revision': state['revision']} for d in current if d['id'] in keep_documents)
+        state['documents'].extend(retain_documents(root, prepared, revision=state['revision']))
+        self.save(root, state)
 
     def seal(self, project, kind, activity):
         root, s = self.state(project, kind, activity)
@@ -458,6 +478,149 @@ class Harness:
             result['earlier_exchanges'].append({'question': exchange['text'], 'answer': content[:12000]})
         return result
 
+    def project_documents(self, project):
+        """Explicit choices from this project, never execution or review evidence."""
+        choices = []
+        # A document picker is read-only, including when another activity has an
+        # interrupted run. Do not call state(), which performs explicit recovery.
+        states = []
+        base = self.project_dir(project)
+        for kind, group in GROUPS.items():
+            folder = base / group
+            if folder.exists():
+                for path in sorted(folder.iterdir()):
+                    if path.is_dir() and (path / 'state.json').is_file():
+                        record = read_json(safe_path(base, f'{group}/{identifier(path.name)}/state.json'))
+                        if (record.get('project'), record.get('kind'), record.get('id'), record.get('version')) != (project, kind, path.name, 1):
+                            raise HarnessError('Invalid activity record')
+                        states.append(record)
+        for state in states:
+            records = {'requirements.md': {'path': f"requirements-history/r{state['revision']:03d}.md",
+                                          'sha256': state['requirements_hash']}} if state['requirements_hash'] else {}
+            names = ({'implementation-report.md', 'corrections-report.md', 'assessment.md', 'implementation-plan.md'}
+                     if state['kind'] == 'engineering' else {'tutorial.md', 'example.md', 'guide.md'}
+                     if state['status'] == 'closed' else set())
+            records.update({name: rec for name, rec in state['artifacts'].items() if name in names})
+            for name, rec in records.items():
+                choices.append({'id': digest([state['kind'], state['id'], rec['path'], rec['sha256']]),
+                    'activity': state['id'], 'kind': state['kind'], 'name': name,
+                    'path': rec['path'], 'sha256': rec['sha256'], 'status': state['status']})
+        return choices
+
+    def select_project_documents(self, project, kind, activity, selected, expected_version):
+        root, state = self.state(project, kind, activity)
+        if state['status'] != 'awaiting' or state['approval_version'] != expected_version:
+            raise HarnessError('Context selection requires the current awaiting request')
+        choices = {d['id']: d for d in self.project_documents(project) if (d['kind'], d['activity']) != (kind, activity)}
+        if len(selected) > 16 or len(set(selected)) != len(selected) or set(selected) - choices.keys():
+            raise HarnessError('Select up to sixteen project document revisions')
+        state['project_documents'] = [choices[value] for value in selected]
+        self.event(state, 'project-context-selected', documents=state['project_documents'])
+        self.save(root, state)
+
+    def _project_document_inputs(self, state):
+        result = []
+        for rec in state.get('project_documents', []):
+            root = self.activity_dir(state['project'], rec['kind'], rec['activity'])
+            text = read_text(safe_path(root, rec['path']))
+            if sha(text.encode()) != rec['sha256']:
+                raise HarnessError('Selected project document changed')
+            result.append({**rec, 'text': text, 'notices': [], 'visuals': [], 'placement': 'selected project context'})
+        if sum(len(d['text'].encode()) for d in result) > 600_000:
+            raise HarnessError('Selected context too large; select relevant documents only')
+        return result
+
+    def respond_to_clarification(self, project, kind, activity, text, expected_version, *, documents=()):
+        root, state = self.state(project, kind, activity)
+        origin = state.get('clarification_request')
+        # Older blocked activities can identify their originating successful clarification result.
+        if not origin and state['runs'] and state['runs'][-1]['outcome'] == 'needs-clarification':
+            origin = {'run': state['runs'][-1]['id'], 'stage': state['runs'][-1]['stage']}
+        if (state['status'] != 'blocked' or not origin or state['approval_version'] != expected_version
+                or state.get('reconciliation_required') or state.get('git_operation_pending') or not text.strip()
+                or len(text) > 16000):
+            raise HarnessError('Respond to the current clarification after completing any recovery')
+        entry = {'id': uid(), 'at': now(), 'kind': 'clarification-response', 'origin': 'Manager',
+                 'text': text, 'run': origin['run'], 'stage': origin['stage'], 'handling': 'context',
+                 'documents': retain_documents(root, prepare_documents(documents))}
+        state.setdefault('direction', []).append(entry)
+        state.setdefault('clarification_responses', []).append(entry)
+        state['stage'], state['status'] = origin['stage'], 'awaiting'
+        state.pop('clarification_request', None)
+        state['message'] = 'Clarification recorded. Review and authorise the next specialist invocation.'
+        self.event(state, 'clarification-responded', **entry)
+        self.save(root, state)
+
+    def edit_document(self, project, kind, activity, name, text, expected_sha):
+        root, state = self.state(project, kind, activity)
+        if (kind not in {'documentation', 'operational-guidance'} or name not in {'tutorial.md', 'example.md', 'guide.md'}
+                or state['status'] not in {'awaiting', 'human-action', 'ready-to-close', 'closed'} or state.get('reconciliation_required')
+                or state.get('git_operation_pending') or state.get('document_delivery_pending')
+                or name not in state['artifacts'] or state['artifacts'][name]['sha256'] != expected_sha
+                or not text.strip() or len(text.encode()) > 1_000_000):
+            raise HarnessError('Edit a current documentation or guidance deliverable revision')
+        self._inputs(root, state)
+        parent = copy.deepcopy(state['artifacts'][name])
+        content = PROVENANCE_MARKERS[2] + '\n\n' + document_body(text)
+        path = f'reports/manager-{uid()}/{name}'
+        write_text(root / path, content)
+        state['artifacts'][name] = {'path': path, 'sha256': sha(content.encode()), 'run': None,
+                                   'author': 'Manager', 'created': now(), 'parent': parent}
+        state.pop('manager_review', None)
+        state.pop('delivery_review', None)
+        if state.get('delivery_commit'):
+            state.setdefault('previous_document_commits', []).append(state.pop('delivery_commit'))
+        state['stage'] = 'doc-review' if kind == 'documentation' else 'guide-review'
+        state['status'] = 'awaiting'
+        state['message'] = 'Manager-authored revision saved; review outstanding for this revision.'
+        self.event(state, 'document-edited', document=path, parent=parent, author='Manager')
+        self.save(root, state)
+
+    def review_bypass_preview(self, project, kind, activity):
+        root, state = self.state(project, kind, activity)
+        required = {'doc-review': 'guide.md', 'guide-review': 'guide.md',
+                    'independent-review': 'implementation-report.md', 'acceptance': 'implementation-report.md'}
+        if (state['status'] != 'awaiting' or state['stage'] not in required
+                or required[state['stage']] not in state['artifacts'] or unresolved(state)
+                or correction_decisions_pending(state) or state.get('reconciliation_required') or state.get('git_operation_pending')):
+            raise HarnessError('Manager review requires a deliverable and disposition of outstanding findings')
+        self._inputs(root, state)
+        profile = self.profile(project)
+        observed = self.repo_state(profile, kind)
+        native = direct_snapshot(codex_repository(profile)) if observed else None
+        if (observed != state['expected_snapshot'] or state.get('expected_native_snapshot') and native != state['expected_native_snapshot']
+                or load_process(self.process_root, kind)['digest'] != state['process_hash']):
+            raise HarnessError('Review inputs or repository changed; reconcile first')
+        proposal = {'activity': [project, kind, activity], 'approval_version': state['approval_version'],
+                    'stage': state['stage'], 'artifacts': state['artifacts'], 'requirements': state['requirements_hash'],
+                    'context': digest(self.context(project)), 'selected_context': self._project_document_inputs(state),
+                    'repository': native, 'repo': profile['repo'] if observed else None, 'findings': state['findings'],
+                    'effect': 'Accepted following Manager review; independent review skipped by Manager decision. Historical findings remain unchanged.'}
+        return {**proposal, 'digest': digest(proposal)}
+
+    def bypass_review(self, project, kind, activity, expected_digest, reason):
+        preview = self.review_bypass_preview(project, kind, activity)
+        if not reason.strip() or preview['digest'] != expected_digest:
+            raise HarnessError('Current Manager review preview and rationale required')
+        root, state = self.state(project, kind, activity)
+        state['decisions'].append({'action': 'skip-review', 'at': now(), 'reason': reason, 'approval': preview})
+        state['manager_review'] = {'stage': state['stage'], 'artifacts': copy.deepcopy(state['artifacts']),
+                                   'requirements': state['requirements_hash'], 'reason': reason, 'at': now()}
+        if state['stage'] == 'independent-review':
+            state['stage'], state['status'] = 'acceptance', 'awaiting'
+        else:
+            state['status'] = 'human-action' if kind == 'operational-guidance' else 'ready-to-close'
+        if kind == 'engineering' and preview['stage'] == 'acceptance':
+            observed = preview['repository']
+            baseline = state.get('native_baseline', observed)
+            paths = [p for p in candidate_changes(baseline, observed, state.get('adopted_paths', []))
+                     if p not in set(state['protected']) - set(state.get('adopted_paths', []))
+                     and engineering_path(p) and in_scope(p, state['scope'], state.get('scope_roots', []))]
+            state['delivery_review'] = {'run': None, 'paths': paths, 'snapshot': observed['digest'], 'context': preview['context']}
+        state['message'] = 'Accepted following Manager review; independent review skipped by Manager decision.'
+        self.event(state, 'review-skipped', stage=preview['stage'], reason=reason)
+        self.save(root, state)
+
     def _request(self, root, s, backend, *, approved_policy=None, question=None, budget=None):
         if question is None and s["status"] != "awaiting":
             raise HarnessError(f"Cannot launch from {s['status']}: {s['message']}")
@@ -533,6 +696,7 @@ class Harness:
                 raise HarnessError("Select an available execution limit")
             timeout = budget
         documents, visuals, directions, images = self._document_context(root, s, p)
+        documents.extend(self._project_document_inputs(s))
         request = {"activity": [s["project"], s["kind"], s["id"]], "stage": stage, "role": role,
                    "authority": authority, "outputs": outputs, "transitions": transitions, "objective": text,
                    'plan_review_disposition': s.get('plan_review_disposition',
@@ -556,6 +720,10 @@ class Harness:
                    "dependency_reads": [] if authority == "context-only" else p.get("dependency_reads", []),
                    "test_execution": "disabled in simulated provider", "timeout_seconds": timeout,
                    "restrictions": "No live agents, network, external command execution, Git mutations or deployments"}
+        instruction = getattr(backend, 'manager_instructions', '')
+        if not isinstance(instruction, str) or len(instruction) > 16000:
+            raise HarnessError('Invocation-specific Manager instructions must be at most 16,000 characters')
+        request['manager_instructions'] = instruction
         if hygiene:
             request['purpose'] = 'hygiene'
         if question is not None:
@@ -627,7 +795,7 @@ class Harness:
         from .validation import options
         return options(state)
 
-    def select_validation(self, project, kind, activity, commands, expected_digest, reason, *, legacy_reviewed=False):
+    def select_validation(self, project, kind, activity, commands, expected_digest, reason, *, legacy_reviewed=False, manager_amended=False):
         """Owner input only. The existing invocation approval remains mandatory."""
         from .validation import commands as validate_commands
         root, state = self.state(project, kind, activity)
@@ -647,6 +815,8 @@ class Harness:
             if state.get('proposed_test_commands') is not None or reviewed or len(current['references']) != 2:
                 raise HarnessError('Legacy declaration is only available for plans without structured validation; material changes require replan')
             source = 'Owner declaration of already reviewed legacy validation; owner must verify the cited plan and review'
+        elif manager_amended:
+            source = 'Manager-amended validation proposal; commands not independently reviewed'
         else:
             if set(chosen) - set((reviewed or current['selection'] or {}).get('commands', [])):
                 raise HarnessError('Material validation changes require replan and independent review; commands were not reviewed')
@@ -799,6 +969,9 @@ class Harness:
         run = root / "evidence" / "runs" / run_id
         run.mkdir(parents=True, mode=0o700, exist_ok=False)
         write_json(run / "request.json", current)
+        if s.get('initial_draft'):
+            s['initial_draft'] = False
+            self.event(s, 'requirements-sealed', revision=s['revision'], sha256=s['requirements_hash'], run=run_id, request=req['digest'])
         if native and question is None:
             # Persist the actual first native entry state before running anything;
             # failures, interruption, reconciliation and replan never replace it.
@@ -1345,6 +1518,9 @@ class Harness:
         return digest(record)
 
     def _complete(self, root, s, req, result, run_id, after):
+        s.pop('manager_review', None)
+        if s['kind'] == 'documentation' and s.get('delivery_commit'):
+            s.setdefault('previous_document_commits', []).append(s.pop('delivery_commit'))
         stage = req["stage"]
         hygiene = s.get('purpose') == 'hygiene'
         assessment = hygiene and stage == 'independent-review'
@@ -1363,7 +1539,7 @@ class Harness:
                 f["resolution_run"] = run_id
         for name, content in result["artifacts"].items():
             path = f"reports/{run_id}/{name}"
-            labelled = ("<!-- Codex output; owner acceptance required. -->\n\n" if "execution" in req else "<!-- Simulated provider output; not live engineering evidence. -->\n\n") + content
+            labelled = (PROVENANCE_MARKERS[0] if 'execution' in req else PROVENANCE_MARKERS[1]) + '\n\n' + document_body(content)
             if stage in {"plan-review", "independent-review", "acceptance", "doc-review", "guide-review"}:
                 associated = s["findings"] if stage in {"acceptance", "doc-review", "guide-review"} else [f for f in s["findings"] if f["run"] == run_id or f.get("resolution_run") == run_id]
                 labelled += self.finding_summary(associated)
@@ -1385,12 +1561,20 @@ class Harness:
             s['reviewed_validation'] = {'commands': result.get('reviewed_test_commands', []),
                 'references': {n: s['artifacts'][n] for n in ('implementation-plan.md', 'plan-review.md')},
                 'provenance': 'Structured planner proposal assessed by independent plan reviewer', 'run': run_id}
+        if stage in {'doc-review', 'guide-review'} and result['outcome'] == 'ready':
+            s['document_reviews'] = {name: {'sha256': rec['sha256'], 'path': rec['path'], 'run': run_id}
+                                     for name, rec in s['artifacts'].items() if name in {'guide.md', 'tutorial.md', 'example.md'}}
+            s.pop('manager_review', None)
         s["expected_snapshot"] = after
         s["message"] = result.get("summary", "Review the new report")
         if stage == 'acceptance' and result['outcome'] == 'ready' and 'execution' in req:
             s['delivery_review'] = {'run': run_id, 'paths': req['delivery_paths'], 'snapshot': req['repository_before']['digest'],
                                     'context': digest(req['context'])}
         target = req["transitions"][result["outcome"]]
+        s.pop('clarification_request', None)
+        if result['outcome'] == 'needs-clarification':
+            s['clarification_request'] = {'run': run_id, 'stage': stage, 'summary': result.get('summary', ''),
+                                          'artifacts': copy.deepcopy(s['artifacts'])}
         if assessment and result['outcome'] in {'ready', 'changes-required'}:
             s['hygiene_review'] = {'run': run_id, 'context': digest(req['context'])}
             eligible = [f for f in s['findings'] if f['run'] == run_id and correction_available(f)]
@@ -1508,7 +1692,7 @@ class Harness:
             s['message'] = 'Review and authorise the selected hygiene corrections'
         self.save(root, s)
 
-    def replan(self, project, kind, activity, reason, requirements=None, *, objective=None, documents=()):
+    def replan(self, project, kind, activity, reason, requirements=None, *, objective=None, documents=(), instructions=None):
         if not reason.strip():
             raise HarnessError("A revision reason is required")
         root, s = self.state(project, kind, activity)
@@ -1542,6 +1726,11 @@ class Harness:
             drift = set(snap["dirty"]) if not old else {k for k in set(snap["files"]) | set(old["files"]) if snap["files"].get(k) != old["files"].get(k)} | (set(snap["dirty"]) - set(old["dirty"]))
             s["protected"] = sorted(set(s["protected"]) | drift)
         self._reset_plan(s, proc, snap, reason)
+        direction_text = reason if instructions is None else instructions
+        if not revision and direction_text.strip():
+            s.setdefault('direction', []).append({'id': uid(), 'at': now(), 'kind': 'revision',
+                'origin': 'Manager', 'text': direction_text, 'run': s['runs'][-1]['id'] if s['runs'] else None})
+        s.pop('clarification_request', None)
         self.save(root, s)
 
     def _reset_plan(self, s, proc, snap, reason):
@@ -1558,7 +1747,10 @@ class Harness:
         s['adopted_paths'] = []
         s.pop('delivery_review', None)
         s.pop('initial_review_pending', None)
-        s["message"] = "Replanning; previous outputs retained, no source changes undone"
+        s.pop('manager_review', None)
+        s["message"] = ("Replanning; previous outputs retained, no source changes undone" if s['kind'] == 'engineering'
+                        else 'Guide revision requested; previous outputs retained' if s['kind'] == 'operational-guidance'
+                        else 'Documentation revision requested; previous outputs retained')
         if s.get('purpose') == 'hygiene':
             s['stage'] = 'independent-review'
             s.pop('hygiene_review', None)
@@ -1625,7 +1817,8 @@ class Harness:
 
     def add_direction(self, project, kind, activity, category, text, *, filename='', encoded='', documents=()):
         root, s = self.state(project, kind, activity)
-        if (kind != 'engineering' or s['status'] in FINAL or category not in {'clarification', 'correction', 'scope', 'future'}
+        if (s['status'] in FINAL or category not in {'clarification', 'correction', 'scope', 'future'}
+                or kind != 'engineering' and category != 'clarification'
                 or not text.strip() or len(text) > 16000):
             raise HarnessError('Enter direction for an active engineering activity (up to 16,000 characters)')
         text = text.strip()
@@ -1766,6 +1959,10 @@ class Harness:
             if s["status"] != expected or unresolved(s):
                 raise HarnessError("Not ready for acceptance; unresolved blockers or required review")
             self._inputs(root, s)
+            manager = s.get('manager_review')
+            if manager and (manager['requirements'] != s['requirements_hash'] or
+                            any(s['artifacts'].get(name) != rec for name, rec in manager['artifacts'].items())):
+                raise HarnessError('Manager review no longer matches the current document revisions')
             if self.repo_state(self.profile(project), kind) != s["expected_snapshot"]:
                 raise HarnessError("Source changed since final review; replan required")
             if load_process(self.process_root, kind)["digest"] != s["process_hash"]:
@@ -1774,15 +1971,23 @@ class Harness:
             if kind == 'engineering' and delivery:
                 observed = direct_snapshot(codex_repository(self.profile(project)))
                 if (delivery['snapshot'] != observed['digest']
-                        or delivery['run'] != s['artifacts']['acceptance-review.md']['run']
+                        or delivery['run'] != s['artifacts'].get('acceptance-review.md', {}).get('run') and delivery['run'] is not None
                         or delivery['context'] != digest(self.context(project))):
                     raise HarnessError('Repository or project context changed after the acceptance review')
         status = "abandoned" if abandon else "closed"
+        if not abandon:
+            s['accepted_deliverables'] = {name: copy.deepcopy(rec) for name, rec in s['artifacts'].items()
+                                          if name in {'tutorial.md', 'example.md', 'guide.md'}}
         acceptance = s['artifacts'].get('acceptance-review.md', {})
         run = next((r for r in s['runs'] if r['id'] == acceptance.get('run')), {})
         evidence = ('See the independent acceptance report for observed verification and limitations.'
                     if run.get('provider') == 'codex-restricted' else
+                    'See the recorded native reports for observed verification and limitations.'
+                    if any(r.get('provider') == 'codex-restricted' for r in s['runs']) else
                     'See the recorded reports. Simulated results do not establish engineering readiness.')
+        if s.get('manager_review'):
+            evidence = ('Accepted following Manager review; independent review skipped by Manager decision. '
+                        + s['manager_review']['reason'] + '\n\n' + evidence)
         content = f"# {status.title()}\n\nOwner decision: {reason}\n\nEvidence: {evidence}\n\n"
         if not abandon and kind == 'engineering' and s.get('delivery_review'):
             content += '## Proposed local commit\n\n' + ''.join(f'- `{path}`\n' for path in s['delivery_review']['paths'])
@@ -1800,8 +2005,10 @@ class Harness:
     def git_preview(self, project, kind, activity, operation, *, keep_branch=False, message='', author_name='', author_email=''):
         root, s = self.state(project, kind, activity)
         pending = s.get('git_operation_pending')
-        if kind != 'engineering' or s.get('reconciliation_required') or bool(pending) != (operation == 'confirm-git-state'):
-            raise HarnessError('Git operations require an engineering activity with established repository state')
+        if (kind not in {'engineering', 'documentation'} or kind == 'documentation' and operation == 'prepare-git'
+                or s.get('reconciliation_required') or s.get('document_delivery_pending')
+                or bool(pending) != (operation == 'confirm-git-state')):
+            raise HarnessError('Git operations require an eligible activity with established repository state')
         repo = codex_repository(self.profile(project))
         observed = direct_snapshot(repo)
         if operation != 'confirm-git-state' and (self.repo_state(self.profile(project), kind) != s['expected_snapshot'] or (
@@ -1981,8 +2188,8 @@ class Harness:
     def _transfer(self, project, activity, mapping, confirm):
         root, s = self.state(project, "documentation", activity)
         p = self.profile(project)
-        if s["status"] != "closed" or not p["fixture"]:
-            raise HarnessError("Initial transfer requires accepted documentation and a disposable fixture")
+        if s['status'] != 'closed' or s.get('git_operation_pending') or s.get('document_delivery_pending'):
+            raise HarnessError('Transfer requires accepted documentation and completed delivery operations')
         before = self.repo_state(p, "documentation")
         if before != s["expected_snapshot"]:
             raise HarnessError("Documentation source baseline changed; refresh first")
@@ -1999,11 +2206,17 @@ class Harness:
                 raise HarnessError("Initial transfer permits new Markdown files only")
             changes[path] = inputs[artifact]
             accepted[artifact] = copy.deepcopy(s["artifacts"][artifact])
-        validate_changes(Path(p["repo"]), changes, set(changes), set(s["protected"]), before)
+        repo = codex_repository(p)
+        observed = direct_snapshot(repo)
+        for path in changes:
+            if (path in s['protected'] or not engineering_path(path)
+                    or git_read(repo, 'check-ignore', '--no-index', '--', path, allowed=(0, 1))):
+                raise HarnessError('Protected or ignored documentation destination')
         request = {"stage": "documentation-transfer", "activity": [project, "documentation", activity],
                    "approval_version": s.get("approval_version", 0), "artifacts": accepted,
                    "acceptance": copy.deepcopy(s["artifacts"]["closure-report.md"]),
-                   "repo": p["repo"], "changes": changes, "snapshot": before["digest"]}
+                   "repo": p["repo"], "changes": changes, "snapshot": before["digest"], 'repository': observed,
+                   'destination_state': {path: 'New file; no existing file will be overwritten' for path in changes}}
         if not confirm(request):
             return False
         root, current = self.state(project, "documentation", activity)
@@ -2019,10 +2232,24 @@ class Harness:
         write_json(run / "approved-mapping.json", mapping)
         write_json(run / "request.json", request)
         s["decisions"].append({"at": now(), "action": "transfer", "mapping": mapping, "snapshot": before["digest"], "request": digest(request)})
+        s['document_delivery_pending'] = run.relative_to(root).as_posix()
         self.save(root, s)
-        apply_fixture_changes(Path(p["repo"]), changes, set(changes), set(s["protected"]), before,
-                              lambda j: write_json(run / "application.json", j))
+        deliver_document_files(repo, changes, observed, lambda j: write_json(run / 'application.json', j))
+        after = direct_snapshot(repo)
+        if (set(change['path'] for change in observed_changes(observed, after)) != set(changes)
+                or any(after['files'].get(path, {}).get('sha256') != sha(content.encode()) for path, content in changes.items())
+                or any(observed[key] != after[key] for key in ('git_metadata', 'head', 'branch', 'index'))):
+            raise HarnessError('Unexpected repository changes during documentation delivery; inspect preserved delivery evidence')
         s["expected_snapshot"] = self.repo_state(p, "documentation")
+        if s.get('expected_native_snapshot'):
+            s['expected_native_snapshot'] = after
+        previous = s.get('delivery_review', {}).get('paths', []) if not s.get('delivery_commit') else []
+        s.pop('delivery_commit', None)
+        s['delivery_review'] = {'paths': sorted(set(previous) | set(changes)), 'snapshot': after['digest'],
+                                'context': digest(self.context(project)), 'run': None}
+        s.setdefault('document_deliveries', []).append({'at': now(), 'artifacts': accepted, 'mapping': mapping,
+                                                       'request': digest(request)})
+        s.pop('document_delivery_pending', None)
         self.event(s, "documentation-transferred", paths=sorted(changes))
         self.save(root, s)
         return True

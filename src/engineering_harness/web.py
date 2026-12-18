@@ -6,6 +6,7 @@ import difflib
 import hmac
 import json
 import re
+import shlex
 from pathlib import Path
 import secrets
 import threading
@@ -25,7 +26,7 @@ from .request_templates import REQUEST_TEMPLATES
 from .configuration import resolve
 from .presentation import duration, token, usage
 from .process import CONTRACTS
-from .documents import encoded_documents
+from .documents import encoded_documents, document_body, PROVENANCE_MARKERS
 from .repository import codex_repository
 from .storage import HarnessError, digest, identifier, read_json, read_text, safe_path, sha, uid
 from .workflow import (Harness, GROUPS, FINAL, RESPONSE_DIAGNOSTIC_FILES, active_finding,
@@ -37,12 +38,38 @@ KINDS = {'engineering': 'Engineering', 'documentation': 'Documentation', 'operat
 OUTCOMES = {'planning': 'Assess the project and plan the work', 'plan-review': 'Commission independent plan review',
             'implementation': 'Commission implementation', 'independent-review': 'Commission independent implementation review',
             'correction': 'Commission selected corrections', 'acceptance': 'Commission final readiness review',
-            'clarification': 'Ask for an explanation'}
+            'clarification': 'Ask for an explanation', 'draft': 'Commission documentation drafting',
+            'doc-review': 'Commission independent documentation review', 'doc-revision': 'Commission selected documentation revisions',
+            'guide': 'Commission an operational guide', 'guide-review': 'Commission independent guide review',
+            'assistance': 'Commission operational assistance'}
 MD = MarkdownIt('commonmark', {'html': False, 'linkify': False}).enable('table').disable(['image', 'link', 'autolink'])
 
 
 def markdown(text):
+    text = document_body(text)
+    # Suppress only exact internal markers outside literal code examples.
+    lines = text.splitlines(keepends=True)
+    literal = {line for token in MD.parse(text) if token.type in {'fence', 'code_block'} and token.map
+               for line in range(*token.map)}
+    text = ''.join(line for i, line in enumerate(lines) if i in literal or line.strip() not in PROVENANCE_MARKERS)
     return Markup(MD.render(text))
+
+
+def document_pages(text, target=10000):
+    """Use parser block boundaries so tables, lists and fenced code stay intact."""
+    lines = text.splitlines(keepends=True)
+    tokens = MD.parse(text)
+    blocks = sorted({t.map[0] for t in tokens if t.level == 0 and t.map} | {0, len(lines)})
+    pages, page = [], ''
+    for start, end in zip(blocks, blocks[1:]):
+        block = ''.join(lines[start:end])
+        if page and (len(page) + len(block) > target or block.startswith(('# ', '## ')) and len(page) > target // 2):
+            pages.append(page)
+            page = ''
+        page += block
+    if page or not pages:
+        pages.append(page)
+    return pages
 
 
 def when(value):
@@ -113,12 +140,26 @@ def activity_presentation(state, running=False):
     notice = ''
     if status == 'closed':
         notice = 'Activity closed. No further closure action is required.'
+        delivered = any(all(state.get('artifacts', {}).get(name, {}).get('sha256') == rec['sha256']
+                            and state.get('artifacts', {}).get(name, {}).get('path') == rec['path']
+                            for name, rec in delivery['artifacts'].items()) for delivery in state.get('document_deliveries', []))
+        label = ('Delivered · local commit' if state.get('delivery_commit') else 'Delivered · selected files copied'
+                 if delivered else 'Accepted but not delivered'
+                 if state['kind'] in {'engineering', 'documentation'} else 'Accepted')
+    elif status == 'blocked' and (state.get('clarification_request') or state.get('runs') and state['runs'][-1]['outcome'] == 'needs-clarification'):
+        label = 'Awaiting clarification'
+        status = 'clarification'
+    elif status == 'awaiting':
+        label = 'Awaiting Manager action'
+    if status == 'blocked' and state.get('runs') and state['runs'][-1]['outcome'] == 'failed':
+        label = 'Failed · action required'
     elif status == 'abandoned':
         stage_label = 'Stage at abandonment'
         notice = 'Activity abandoned without acceptance. This does not indicate successful completion.'
     elif closing:
         notice = ('Owner decision required: accept and close when the human-led work is complete, or continue guidance. '
                   'Guide generation does not establish operational success.' if state['kind'] == 'operational-guidance'
+                  else 'Manager review recorded. Accept and close, or request further work.' if state.get('manager_review')
                   else 'Agent review complete. Owner decision required: accept and close, or request further work.')
     return {'status': status, 'label': label, 'stage_label': stage_label, 'notice': notice, 'closing': closing}
 
@@ -133,13 +174,19 @@ def workflow_progress(state, running=False):
     view = activity_presentation(state, running)
     latest = {r['stage']: r for r in state.get('runs', [])}
     steps = [{'id': 'requirements', 'title': 'Requirements', 'state': 'executed' if state.get('requirements_hash') else '',
-              'current': False, 'detail': 'Sealed' if state.get('requirements_hash') else 'Not sealed'}]
+              'current': False, 'detail': 'Editable draft' if state.get('initial_draft') else 'Sealed' if state.get('requirements_hash') else 'Not sealed'}]
     for stage in stages:
         run = latest.get(stage)
+        skipped = any(d['action'] == 'skip-review' and d['approval']['stage'] == stage
+                      and d['approval']['requirements'] == state.get('requirements_hash')
+                      and all(state.get('artifacts', {}).get(name) == rec for name, rec in d['approval']['artifacts'].items()
+                              if name in {'guide.md', 'tutorial.md', 'example.md', 'implementation-report.md', 'corrections-report.md'})
+                      and not any(e['action'] == 'run-started' and e.get('stage') == stage and e['at'] > d['at'] for e in state['events'])
+                      for d in state.get('decisions', []))
         current = state['status'] not in FINAL and not view['closing'] and state['stage'] == stage
         steps.append({'id': stage, 'title': 'Hygiene assessment' if hygiene and stage == 'independent-review' else stage.replace('-', ' ').capitalize(),
-                      'state': 'executed' if run else '', 'current': current,
-                      'detail': 'Skipped by Manager' if stage == 'plan-review' and state.get('plan_review_disposition') == 'skipped-by-manager' else
+                      'state': 'skipped' if skipped else 'executed' if run else '', 'current': current,
+                      'detail': 'Skipped by Manager' if skipped or stage == 'plan-review' and state.get('plan_review_disposition') == 'skipped-by-manager' else
                                 ('Last run: ' + run['outcome'].replace('-', ' ')) if run else 'No recorded execution'})
     closed = state['status'] == 'closed'
     abandoned = state['status'] == 'abandoned'
@@ -197,7 +244,8 @@ def reports(root, state):
         if path in closures:
             closure_times[path] = decision['at']
     current = state.get('artifacts', {}).get('closure-report.md', {}).get('path')
-    order = {r['id']: i for i, r in enumerate(state['runs'])}
+    order = {e['run']: i for i, e in enumerate(state['events']) if e['action'] == 'run-started'}
+    edits = {e['document']: i for i, e in enumerate(state['events']) if e['action'] == 'document-edited'}
     def key(d):
         if d['logical'] == 'closure-report.md':
             recorded = closure_times.get(d['path'])
@@ -205,7 +253,7 @@ def reports(root, state):
             # The authoritative pointer wins even for incomplete legacy records.
             return 2, d['path'] == current, stamp, d['path']
         return (0 if d['logical'] == 'requirements.md' else 1,
-                order.get(d['path'].split('/')[-2], len(order)), d['path'])
+                edits.get(d['path'], order.get(d['path'].split('/')[-2], -1)), d['path'])
     rows.sort(key=key)
     counts = {}
     for d in rows:
@@ -232,12 +280,47 @@ def timeline(state, docs):
     return sorted(rows, key=lambda e: e['at'], reverse=True)
 
 
+def document_assurance(root, state, chosen, docs):
+    if not chosen or chosen['logical'] not in {'guide.md', 'tutorial.md', 'example.md'}:
+        return ''
+    name = chosen['logical']
+    def matches(rec):
+        return rec.get('path') == chosen['path'] and rec.get('sha256') == chosen['sha']
+    if matches(state.get('document_reviews', {}).get(name, {})):
+        return 'Independently reviewed'
+    # Legacy and historical reports can establish their exact reviewed input
+    # from retained request evidence, without migrating or changing records.
+    starts = {event['run']: i for i, event in enumerate(state['events']) if event['action'] == 'run-started'}
+    order = {run['id']: starts.get(run['id'], i) for i, run in enumerate(state['runs'])}
+    order.update({event['document'].split('/')[-2]: i for i, event in enumerate(state['events']) if event['action'] == 'document-edited'})
+    for run in reversed(state['runs']):
+        if run['stage'] not in {'doc-review', 'guide-review'} or run['outcome'] != 'ready':
+            continue
+        predecessors = [d for d in docs if d['logical'] == name and d['path'].split('/')[-2] in order
+                        and order[d['path'].split('/')[-2]] < order[run['id']]]
+        if not predecessors or predecessors[-1]['path'] != chosen['path']:
+            continue
+        try:
+            request = read_json(safe_path(root, f"evidence/runs/{identifier(run['id'])}/request.json"))
+            reviewed = request.get('prior_reports', {}).get(name)
+            if reviewed is not None and sha(reviewed.encode()) == chosen['sha']:
+                return 'Independently reviewed'
+        except (HarnessError, OSError):
+            continue
+    for decision in state['decisions']:
+        if decision['action'] == 'skip-review' and matches(decision['approval']['artifacts'].get(name, {})):
+            return 'Accepted following Manager review · independent review skipped by Manager decision'
+    if state['status'] == 'closed' and matches(state['artifacts'].get(name, {})):
+        return 'Accepted following Manager review'
+    return 'Review outstanding'
+
+
 def controls(state, running=False, fixture=False):
     status = state['status']; kind = state['kind']
     if running or status == 'running':
         return []
     if status in FINAL:
-        return (['replan'] + (['transfer'] if fixture else [])) if status == 'closed' and kind == 'documentation' else []
+        return ['replan', 'transfer'] if status == 'closed' and kind == 'documentation' else []
     actions = ['abandon']
     if status in {'paused', 'blocked'}:
         if not state.get('reconciliation_required'):
@@ -489,7 +572,7 @@ def create_app(home, process_root, port=8765):
             'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
 
     @app.get('/projects/{project}/{kind}/{activity}', response_class=HTMLResponse)
-    def activity_view(request: Request, project: str, kind: str, activity: str, report: str = '', compare: str = ''):
+    def activity_view(request: Request, project: str, kind: str, activity: str, report: str = '', compare: str = '', document_page: int = 1):
         key = (project, kind, activity)
         root, s = raw(key)
         docs = reports(root, s)
@@ -552,8 +635,28 @@ def create_app(home, process_root, port=8765):
         progress = h.progress(*key)
         readiness = h.provider_readiness(*key)
         profile = h.profile(project)
+        pages = document_pages(document_body(chosen['content'])) if chosen and not chosen.get('preformatted') else [chosen['content'] if chosen else '']
+        document_page = max(1, min(len(pages), document_page))
+        uncommissioned = not any(d['action'] == 'approve-run' for d in s['decisions'])
+        clarification = s.get('clarification_request')
+        if not clarification and s['status'] == 'blocked' and s['runs'] and s['runs'][-1]['outcome'] == 'needs-clarification':
+            clarification = {'run': s['runs'][-1]['id'], 'summary': s['message']}
+        questions = [d for d in docs if clarification and d['path'].split('/')[-2] == clarification['run']]
+        review_eligible = False
+        if s['status'] == 'awaiting':
+            try:
+                h.review_bypass_preview(*key)
+                review_eligible = True
+            except HarnessError:
+                pass
         provider = 'codex' if progress.get('provider', '').startswith('codex') or readiness['available'] else 'simulated'
         return page(request, 'activity.html', config=config, effective=effective, readiness=readiness, progress=progress,
+                    assurance=document_assurance(root, s, chosen, docs),
+                    document_content=pages[document_page-1], document_page=document_page, document_count=len(pages),
+                    cd_command='cd ' + shlex.quote(profile['repo']) if snapshot else None,
+                    uncommissioned=uncommissioned, requirements=read_text(root / 'requirements.md') if (root / 'requirements.md').exists() else '',
+                    clarification=clarification, clarification_documents=questions, review_eligible=review_eligible,
+                    context_choices=[d for d in h.project_documents(project) if (d['kind'],d['activity']) != (kind,activity)],
                     startup=worker.get('startup') or {}, accepted_plan=plan_accepted(s),
                     selected_provider=provider, evidence=evidence, recovery=h.recovery_readiness(*key), s=s,
                     url=key_path(key), docs=docs, chosen=chosen, comparison=comparison, diff=diff, snapshot=snapshot,
@@ -563,6 +666,26 @@ def create_app(home, process_root, port=8765):
                     findings=sorted(findings, key=lambda f: (f["decision"] != "pending", f["id"])),
                     worker_error=worker['error'] if worker['key'] == key and s['status'] != 'running'
                     and worker['error_run'] == (s.get('active_run') or (s['runs'][-1]['id'] if s['runs'] else None)) else None)
+
+    @app.get('/projects/{project}/{kind}/{activity}/edit/{name}')
+    def document_edit(request: Request, project: str, kind: str, activity: str, name: str):
+        key = (project, kind, activity)
+        root, state = raw(key)
+        if kind not in {'documentation', 'operational-guidance'} or name not in {'guide.md', 'tutorial.md', 'example.md'} or name not in state['artifacts']:
+            raise HarnessError('Choose a generated documentation deliverable')
+        rec = state['artifacts'][name]
+        return page(request, 'edit.html', url=key_path(key), name=name, sha=rec['sha256'],
+                    text=document_body(read_text(safe_path(root, rec['path']))), preview=False)
+
+    @app.get('/projects/{project}/{kind}/{activity}/export/{name}')
+    def document_export(request: Request, project: str, kind: str, activity: str, name: str):
+        root, state = raw((project, kind, activity))
+        if state['status'] != 'closed' or kind != 'documentation' or name not in {'guide.md', 'tutorial.md', 'example.md'}:
+            raise HarnessError('Select accepted user documentation to export')
+        content = h._inputs(root, state)[1].get(name)
+        if content is None:
+            raise HarnessError('Missing accepted document')
+        return Response(content.encode(), media_type='text/markdown', headers={'Content-Disposition': f'attachment; filename="{name}"'})
 
     @app.get('/projects/{project}/{kind}/{activity}/direction/{entry}')
     def direction_document(request: Request, project: str, kind: str, activity: str, entry: str):
@@ -681,7 +804,20 @@ def create_app(home, process_root, port=8765):
                 payload = {'provider': f.get('provider', 'codex' if action == 'ask' else 'simulated'),
                            'overrides': {k: f[k] for k in ('model', 'reasoning') if f.get(k)},
                            'question': question, 'budget': int(f['budget']) if f.get('budget') else None}
-                req = h.preview(*key, load_backend(payload['provider'], overrides=payload['overrides']),
+                payload['manager_instructions'] = f.get('manager_instructions', '')
+                supplied = uploads(f)
+                if f.get('manager_direction', '').strip():
+                    h.add_direction(*key, 'clarification', f['manager_direction'], documents=supplied)
+                elif supplied:
+                    h.add_direction(*key, 'clarification', 'Manager-supplied supporting context', documents=supplied)
+                if f.get('commands') is not None:
+                    commands = json.loads(f['commands'])
+                    current_validation = h.validation_options(state)
+                    if commands != current_validation['commands']:
+                        h.select_validation(*key, commands, current_validation['digest'], f.get('validation_reason', ''), manager_amended=True)
+                backend = load_backend(payload['provider'], overrides=payload['overrides'])
+                backend.manager_instructions = payload['manager_instructions']
+                req = h.preview(*key, backend,
                                 question=question, budget=payload['budget'])
                 payload['startup'] = {k: req[k] for k in ('role', 'stage', 'model', 'reasoning')}
                 binding = req['digest']
@@ -697,8 +833,13 @@ def create_app(home, process_root, port=8765):
                 method = h.response_recovery_preview if action == 'recover-response' else h.plan_bypass_preview
                 req = method(*key)
                 binding = req['digest']; payload = None
+            elif action == 'skip-review':
+                req = h.review_bypass_preview(*key)
+                binding = req['digest']; payload = None
             elif action == 'transfer' and kind == 'documentation':
-                payload = json.loads(f.get('mapping',''))
+                payload = (json.loads(f['mapping']) if f.get('mapping') else
+                           {name: f.get('destination-' + name, '') for name in ('guide.md', 'tutorial.md', 'example.md')
+                            if f.get('deliver-' + name) == 'yes'})
                 captured = []
                 h.transfer(project, activity, payload, lambda r: captured.append(r) or False)
                 req = captured[0]; binding = digest(req)
@@ -707,6 +848,7 @@ def create_app(home, process_root, port=8765):
         executable = action not in {'run', 'ask'} or payload['provider'] == 'simulated' or h.provider_readiness(*key, question=action == 'ask')['available']
         token = ticket(key, action, binding, payload) if executable else None
         return page(request, 'preview.html', url=url, req=req, token=token, action=action, binding=binding,
+                    config=h.execution_settings(),
                     executable=executable, question_label=question_label, decision_readiness=h.provider_readiness(*key))
 
     def worker_failure(key, message):
@@ -726,7 +868,9 @@ def create_app(home, process_root, port=8765):
                         readiness = h.provider_readiness(*key, question=action == 'ask')
                         if not readiness['available']:
                             raise HarnessError('; '.join(readiness['reasons']))
-                    ok = h.next(*key, load_backend(payload['provider'], overrides=payload['overrides']),
+                    backend = load_backend(payload['provider'], overrides=payload['overrides'])
+                    backend.manager_instructions = payload.get('manager_instructions', '')
+                    ok = h.next(*key, backend,
                                 lambda req: hmac.compare_digest(req['digest'], binding),
                                 question=payload['question'], budget=payload['budget'])
                 elif action in {'prepare-git', 'commit', 'confirm-git-state'}:
@@ -752,10 +896,10 @@ def create_app(home, process_root, port=8765):
             if not entry or entry[0] != key or busy():
                 raise HarnessError('Expired/used preview or another invocation is active')
             _, action, binding, payload = entry
-            if action in {'reconcile', 'recover-response', 'skip-plan-review'}:
+            if action in {'reconcile', 'recover-response', 'skip-plan-review', 'skip-review'}:
                 with h.guard():
                     method = {'reconcile': h.reconcile, 'recover-response': h.recover_response,
-                              'skip-plan-review': h.bypass_plan_review}[action]
+                              'skip-plan-review': h.bypass_plan_review, 'skip-review': h.bypass_review}[action]
                     method(*key, binding, f.get('reason', ''))
                 return RedirectResponse(url, 303)
             worker.update(key=key, error=None, error_run=None, startup=(payload or {}).get('startup'))
@@ -778,6 +922,17 @@ def create_app(home, process_root, port=8765):
                 if not doc:
                     raise HarnessError('Report revision changed or missing')
                 h.feedback(*key, text, document=doc['path'], revision=doc['sha'], anchor=f.get('anchor',''))
+            elif op == 'edit-initial':
+                h.edit_initial(*key, text, int(f.get('version', '-1')), documents=uploads(f),
+                               keep_documents=[name[5:] for name, value in f.items() if name.startswith('keep-') and value == 'yes'])
+            elif op == 'respond-clarification':
+                h.respond_to_clarification(*key, text, int(f.get('version', '-1')), documents=uploads(f))
+            elif op == 'select-context':
+                h.select_project_documents(*key, [name[8:] for name, value in f.items() if name.startswith('context-') and value == 'yes'], int(f.get('version', '-1')))
+            elif op in {'preview-document', 'save-document'}:
+                if op == 'preview-document':
+                    return page(request, 'edit.html', url=url, name=f.get('name'), sha=f.get('sha'), text=text, preview=True)
+                h.edit_document(*key, f.get('name', ''), text, f.get('sha', ''))
             elif op == 'feedback-disposition':
                 h.feedback_disposition(*key, f.get('feedback',''), f.get('disposition',''), reason)
             elif op == 'direction':
@@ -810,7 +965,7 @@ def create_app(home, process_root, port=8765):
                 if op == 'revise':
                     h.replan(*key, reason, objective=text, documents=uploads(f))
                 else:
-                    h.replan(*key, reason)
+                    h.replan(*key, reason, instructions=f.get('text'))
             elif op in {'note','help','review'}:
                 h.note(*key, text, question=op == 'help', review=op == 'review')
             elif op == 'proceed':

@@ -260,6 +260,42 @@ def apply_fixture_changes(root, changes, allowed, protected, before, journal):
         journal({"planned": sorted(changes), "applied": list(done), "complete": False})
     journal({"planned": sorted(changes), "applied": done, "complete": True})
 
+def deliver_document_files(root, changes, before, journal):
+    """Controller-approved new documentation only, independent of simulated patches."""
+    if direct_snapshot(root) != before:
+        raise HarnessError('Repository drift before documentation delivery')
+    done = []
+    for name in changes:
+        path = safe_path(root, name, allow_missing=True)
+        if (path.exists() or not name.endswith('.md') or name == FIXTURE
+                or any(part in ENVIRONMENT_DIRS for part in Path(name).parts)
+                or git_read(root, 'check-ignore', '--no-index', '--', name, allowed=(0, 1))):
+            raise HarnessError('Documentation delivery permits new nonignored Markdown files only')
+    journal({'planned': sorted(changes), 'applied': done, 'complete': False})
+    for name, content in sorted(changes.items()):
+        parts = relative_path(name).parts
+        directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            for part in parts[:-1]:
+                try:
+                    os.mkdir(part, 0o755, dir_fd=directory)
+                except FileExistsError:
+                    pass
+                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+                os.close(directory)
+                directory = child
+            fd = os.open(parts[-1], os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_WRONLY, 0o644, dir_fd=directory)
+        finally:
+            os.close(directory)
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(content.encode())
+            stream.flush()
+            os.fsync(stream.fileno())
+        done.append(name)
+        journal({'planned': sorted(changes), 'applied': list(done), 'complete': False})
+    journal({'planned': sorted(changes), 'applied': done, 'complete': True})
+
+
 def codex_repository(profile):
     if not profile.get('repo'):
         raise HarnessError('A registered local project directory is required')

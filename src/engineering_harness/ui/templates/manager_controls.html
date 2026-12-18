@@ -1,0 +1,48 @@
+{% from 'macros.html' import csrf_field, document_picker %}
+{% if clarification and not running %}
+<section class="panel attention" id="clarification-response"><h2>Awaiting clarification · Manager response required</h2>
+<p>{{ clarification.summary }}</p>
+{% for d in clarification_documents %}<details open><summary>Outstanding questions · {{ d.name }}</summary><article class="markdown document-reading">{{ d.content|markdown }}</article></details>{% endfor %}
+<form method="post" action="{{ url }}/action">{{ csrf_field(csrf) }}<input type="hidden" name="action" value="respond-clarification"><input type="hidden" name="version" value="{{ s.approval_version }}">
+<label>Your answers<textarea name="text" required maxlength="16000" rows="6"></textarea></label>
+{{ document_picker('Supporting clarification documents (optional)') }}
+<p>The original requirements remain unchanged. Review and authorise the subsequent invocation separately.</p>
+<button class="primary">Record clarification response</button></form></section>{% endif %}
+{% if not running and s.status=='awaiting' %}
+{% if uncommissioned %}<details class="panel" id="initial-request"><summary>Edit initial request · before first authorisation</summary>
+<form method="post" action="{{ url }}/action">{{ csrf_field(csrf) }}<input type="hidden" name="action" value="edit-initial"><input type="hidden" name="version" value="{{ s.approval_version }}">
+<label>Requirements<textarea name="text" required rows="16">{{ requirements }}</textarea></label>
+{% for d in s.documents if d.revision==s.revision %}<label class="check"><input type="checkbox" name="keep-{{ d.id }}" value="yes" checked>Retain {{ d.name }}</label>{% endfor %}
+{{ document_picker('Add supporting attachments') }}<p>Saving invalidates earlier previews. The exact request is sealed on first invocation authorisation.</p>
+<button class="primary">Save initial request</button></form></details>{% endif %}
+{% if context_choices %}<details class="panel"><summary>Select existing project knowledge</summary>
+<form method="post" action="{{ url }}/action">{{ csrf_field(csrf) }}<input type="hidden" name="action" value="select-context"><input type="hidden" name="version" value="{{ s.approval_version }}">
+<p>Select relevant documents from this project, up to sixteen. Exact revisions appear in the next approval.</p>
+{% set selected_ids = s.project_documents|default([])|map(attribute='id')|list %}
+{% for d in context_choices %}<label class="check"><input type="checkbox" name="context-{{ d.id }}" value="yes" {% if d.id in selected_ids %}checked{% endif %}>{{ d.activity }} · {{ d.name }} · {{ d.status }}<small>{{ d.path }} · SHA-256 {{ d.sha256 }}</small></label>{% endfor %}
+<button>Save context selection</button></form></details>{% endif %}
+{% if review_eligible %}<section class="panel attention"><h2>Review decision</h2><p>Independent specialist review is the recommended default. The Manager may review the exact current deliverable and explicitly skip this independent review. Historical findings require their own dispositions.</p>
+<form method="post" action="{{ url }}/preview">{{ csrf_field(csrf) }}<button name="action" value="skip-review">Review Manager acceptance without independent review</button></form></section>{% endif %}
+{% endif %}
+{% if s.manager_review %}<p class="alert success">Accepted following Manager review · independent review skipped by Manager decision. {{ s.manager_review.reason }}</p>{% endif %}
+{% if s.kind=='operational-guidance' and s.status=='human-action' %}<p class="alert">Independent guide review is recommended. To accept following your own review, choose <strong>Accept and close</strong> in More actions and record your rationale. Operational results remain human-reported.</p>{% endif %}
+{% if s.kind=='documentation' and s.status=='closed' %}
+<section class="panel" id="document-delivery"><h2>Accepted documentation · select delivery or export</h2>
+<p>Accepted documents remain in Factory storage. Choose files to export, or select destination paths and preview repository delivery.</p>
+<form method="post" action="{{ url }}/preview">{{ csrf_field(csrf) }}<input type="hidden" name="action" value="transfer">
+{% for name in ['tutorial.md','example.md','guide.md'] if name in s.artifacts %}
+<fieldset><legend>{{ name }}</legend><a class="button" href="{{ url }}/export/{{ name }}">Export {{ name }}</a>
+{% set delivered = namespace(paths=[]) %}{% for delivery in s.document_deliveries|default([]) if name in delivery.artifacts %}{% if delivery.artifacts[name].path==s.artifacts[name].path and delivery.artifacts[name].sha256==s.artifacts[name].sha256 %}{% set delivered.paths = delivered.paths + [delivery.mapping[name]] %}{% endif %}{% endfor %}
+<p>{{ 'Delivered this revision to: ' ~ delivered.paths|join(', ') if delivered.paths else 'Accepted revision · not delivered to repository' }}</p>
+<label class="check"><input type="checkbox" name="deliver-{{ name }}" value="yes">Deliver this accepted revision</label>
+<label>Repository destination<input name="destination-{{ name }}" value="docs/{{ name }}" required></label>
+<small>{{ s.artifacts[name].path }} · {{ s.artifacts[name].sha256 }}</small></fieldset>{% endfor %}
+<button class="primary">Preview selected document delivery</button></form>
+{% if s.delivery_commit %}<p class="success">Delivered · local commit <code>{{ s.delivery_commit }}</code></p>
+{% elif s.delivery_review and s.delivery_review.paths %}<form method="post" action="{{ url }}/preview">{{ csrf_field(csrf) }}
+<label>Commit message<input name="message" required value="Deliver accepted documentation"></label>
+<details><summary>Commit author</summary><label>Name<input name="author_name"></label><label>Email<input name="author_email"></label></details>
+<button class="primary" name="action" value="commit">Review local documentation commit</button></form>{% endif %}
+{% if s.git_operation_pending %}<form method="post" action="{{ url }}/preview">{{ csrf_field(csrf) }}<p class="alert">Inspect pending Git operation evidence: {{ s.git_operation_pending }}</p><button name="action" value="confirm-git-state">Review current Git state</button></form>{% endif %}
+{% if s.document_delivery_pending %}<p class="alert">Documentation delivery needs inspection. Evidence: {{ s.document_delivery_pending }}. Further delivery is blocked.</p>{% endif %}
+</section>{% endif %}

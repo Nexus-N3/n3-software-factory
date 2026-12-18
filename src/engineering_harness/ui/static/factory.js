@@ -1,4 +1,10 @@
 'use strict';
+for (const button of document.querySelectorAll('[data-copy-command]')) {
+  button.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(button.dataset.copyCommand); button.textContent = 'Copied'; }
+    catch (error) { button.textContent = 'Select and copy the command above'; }
+  });
+}
 const formatDuration = (value, active = true) => {
   if (value == null) return 'Unavailable';
   if (!active) return Number(value).toFixed(1) + 's';

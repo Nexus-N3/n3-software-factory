@@ -308,3 +308,23 @@ def document_inputs(root, records, placement):
             visuals.append({**image, 'placement': placement})
         documents.append({**record, 'placement': placement, 'text': text})
     return documents, visuals
+
+
+PROVENANCE_MARKERS = (
+    '<!-- Codex output; owner acceptance required. -->',
+    '<!-- Simulated provider output; not live engineering evidence. -->',
+    '<!-- Manager-authored revision; acceptance required. -->',
+)
+
+
+def document_body(text):
+    """Remove only Factory prefix markers, never comments in document examples."""
+    remaining = text.lstrip('\ufeff\r\n')
+    changed = False
+    while True:
+        marker = next((marker for marker in PROVENANCE_MARKERS
+                       if remaining == marker or remaining.startswith((marker + '\n', marker + '\r\n'))), None)
+        if marker is None:
+            return remaining if changed else text
+        remaining = remaining[len(marker):].lstrip('\r\n')
+        changed = True

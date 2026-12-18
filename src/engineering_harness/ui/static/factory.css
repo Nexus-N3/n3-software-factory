@@ -81,3 +81,22 @@ button:disabled{opacity:.6;cursor:not-allowed}
 .execution-events li { margin: .7rem 0; padding: .3rem; border-bottom: 1px solid #d5dde5; }
 .execution-events pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .capacity-summary { font-size: .85rem; }
+
+/* Manager actions and semantic states share the established Nexus palette. */
+:root{--red:#ff9dad}
+.primary{background:#6945b8;border-color:#b9a2ff}
+.badge.awaiting{background:#302347;color:#dfcaff}
+.badge.clarification,.badge.human-action,.badge.ready-to-close{background:#403423;color:var(--amber)}
+.badge.failed,.badge.blocked,.badge.rejected{background:#482634;color:var(--red)}
+.badge.running,.info{background:#203859;color:#b1d1ff}
+.badge.closed,.badge.resolved,.success{color:var(--green)}
+.attention,.repository-location{border-left:4px solid var(--amber);padding:16px;background:#282333;border-radius:8px;margin:16px 0}
+.alert{border-color:#705b37;background:#332c21;color:var(--amber)}
+.alert.success{border-color:#286150;background:#173b35;color:var(--green)}
+[role=alert]{border-left:4px solid var(--red)}
+.document-reading{max-height:65vh;overflow:auto;overscroll-behavior:contain;padding:0 12px 16px;scrollbar-gutter:stable}
+.document-reading pre,.document-reading table{max-height:48vh;overflow:auto}
+.document .panel-head{border-bottom:1px solid var(--line);padding-bottom:10px}
+.repository-location input{font-family:ui-monospace,monospace}
+#clarification-response,#document-delivery,#local-git-delivery{scroll-margin-top:180px}
+.progress .skipped{border-color:var(--amber);color:var(--amber)}

@@ -111,7 +111,7 @@ def test_terminal_lifecycle_across_activity_and_registers(kind, review_stage, ex
                documents=[], revisions=[], feedback=[], timeline=[], controls=allowed,
                correction_selected=False, findings=[], worker_error=None, progress={}, evidence=[], readiness={'reasons': [], 'compatibility': 'Disabled'})
     pages.append(activity)
-    label = {'closed': 'Closed', 'ready': 'Awaiting closure', 'abandoned': 'Abandoned'}[lifecycle]
+    label = {'closed': 'Accepted', 'ready': 'Awaiting closure', 'abandoned': 'Abandoned'}[lifecycle]
     stage_label = 'Stage at abandonment' if lifecycle == 'abandoned' else 'Last execution stage'
     for html in pages:
         assert label in html and stage_label in html
@@ -128,7 +128,7 @@ def test_terminal_lifecycle_across_activity_and_registers(kind, review_stage, ex
         assert 'class="completed"' in closure and '<small>Completed</small>' in closure
         assert 'aria-current="step"' not in activity
         # A documentation transfer worker does not reopen the activity lifecycle.
-        assert activity_presentation(s, running=True)['label'] == 'Closed'
+        assert activity_presentation(s, running=True)['label'] == ('Accepted' if kind == 'operational-guidance' else 'Accepted but not delivered')
         if kind == 'documentation':
             assert 'data-dialog="control-replan"' in activity
             assert 'data-dialog="control-transfer"' in activity
