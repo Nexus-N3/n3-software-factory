@@ -8,6 +8,8 @@ import json
 import shutil
 import re
 import platform
+import os
+import hashlib
 from .storage import HarnessError, digest, read_json, write_json, sha
 from .process import CONTRACTS
 
@@ -125,10 +127,112 @@ def resource_identity(path):
     if path.is_file():
         if info.st_nlink != 1:
             raise HarnessError("Linked dependency file identity is not supported")
-        if info.st_size > 32_000_000:
+        if info.st_size > 512_000_000:
             raise HarnessError("Dependency file exceeds bounded identity limit")
-        result["sha256"] = sha(path.read_bytes())
+        with path.open("rb") as stream:
+            result["sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
     return result
+
+
+# Only path-valued resource hints; never loader flags, credentials or shell startup.
+RESOURCE_VARIABLES = {'VIRTUAL_ENV', 'PYTHONPATH', 'NODE_PATH', 'PLAYWRIGHT_BROWSERS_PATH',
+                      'PUPPETEER_EXECUTABLE_PATH', 'CYPRESS_CACHE_FOLDER', 'XDG_CACHE_HOME',
+                      'npm_config_cache', 'PIP_CACHE_DIR', 'OPENSSL_CONF', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'FONTCONFIG_FILE', 'FONTCONFIG_PATH'}
+ENVIRONMENT_DEFAULT = {'revision': 0, 'path': [], 'variables': {}, 'tools': [],
+                       'provisioning_files': [], 'provisioning': ''}
+
+
+def development_environment(value=None):
+    value = copy.deepcopy(ENVIRONMENT_DEFAULT if value is None else value)
+    if (not isinstance(value, dict) or set(value) != set(ENVIRONMENT_DEFAULT)
+            or type(value['revision']) is not int or value['revision'] < 0
+            or not isinstance(value['variables'], dict) or set(value['variables']) - RESOURCE_VARIABLES
+            or not isinstance(value['provisioning'], str) or len(value['provisioning']) > 8000):
+        raise HarnessError('Invalid project development environment')
+    for key in ('path', 'tools', 'provisioning_files'):
+        if (not isinstance(value[key], list) or len(value[key]) > 24
+                or any(not isinstance(p, str) or not p or len(p) > 1000 for p in value[key])
+                or len(set(value[key])) != len(value[key])):
+            raise HarnessError('Invalid environment ' + key)
+    for name in value['tools']:
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.+-]{0,79}', name):
+            raise HarnessError('Diagnostics require executable names, not commands')
+    from .storage import relative_path
+    for name in value['provisioning_files']:
+        relative_path(name)
+    for path in [*value['path'], *value['variables'].values()]:
+        if (not isinstance(path, str) or not path.startswith('/') or any(c in path for c in '*?[:\n\r')
+                or str(Path(path).resolve(strict=True)) != path):
+            raise HarnessError('Environment locations must be existing canonical absolute paths without patterns')
+    if any(not Path(p).is_dir() for p in value['path']):
+        raise HarnessError('Executable search paths must be directories')
+    return value
+
+
+def dependency_paths(paths, repo, auth_home, scratch, forbidden=()):
+    if not isinstance(paths, (list, tuple)) or len(paths) > 24 or any(not isinstance(p, str) for p in paths):
+        raise HarnessError('Explicit dependency read paths required (at most 24)')
+    result = []
+    for path in paths:
+        if not Path(path).is_absolute() or any(ord(c) < 32 for c in path):
+            raise HarnessError('Dependency reads require absolute paths without control characters')
+        p = Path(path).resolve(strict=True)
+        if any(c in str(p) for c in '*?['):
+            raise HarnessError('Dependency read patterns are not permitted')
+        if any(part.lower() in {'.ssh', '.aws', '.codex', '.env', 'credentials', 'secrets', 'auth.json', 'id_rsa', 'id_ed25519'} for part in p.parts):
+            raise HarnessError('Sensitive dependency read is not permitted')
+        if any((parent / '.git').is_file() or (parent / '.git/HEAD').exists() for parent in (p, *p.parents)):
+            raise HarnessError('Another repository is not a dependency execution grant')
+        if p.parent == Path('/home') or p in {Path('/root'), Path('/var/lib'), Path('/var/cache'), Path('/usr/local'), Path('/usr'), Path('/home'), Path('/var'), Path('/run'), Path('/opt'), Path('/tmp'), Path('/'), Path.home(), Path.home()/'.local', Path.home()/'.cache'}:
+            raise HarnessError('Dependency read must be narrow')
+        protected = [Path(auth_home), Path(scratch).parent, Path('/etc'), Path('/nix/store'), Path('/run/current-system/sw'),
+                     Path.home()/'.ssh', Path.home()/'.aws', Path.home()/'.config', *map(Path, forbidden)]
+        if repo:
+            protected.append(Path(repo))
+        if any(p == f or p in f.parents or f in p.parents for f in protected):
+            raise HarnessError('Dependency read overlaps protected roots')
+        if not (p.is_dir() or p.is_file()):
+            raise HarnessError('Dependencies must be regular files or directories')
+        result.append(str(p))
+    return result
+
+
+def environment_locations(environment, repo, dependencies):
+    roots = [Path(p) for p in dependencies] + [Path('/usr'), Path('/bin')]
+    if repo:
+        roots += [Path(repo)/name for name in ('.venv', 'venv', 'node_modules')]
+    for path in [*environment['path'], *environment['variables'].values()]:
+        p = Path(path).resolve(strict=True)
+        if not any(p == root or root in p.parents for root in roots):
+            raise HarnessError('Environment location requires an approved dependency read or project environment: ' + path)
+    return environment
+
+
+def environment_resources(repo, dependencies, environment):
+    paths = [Path(p) for p in dependencies]
+    if repo:
+        paths += [Path(repo)/name for name in ('.venv', 'venv', 'node_modules') if (Path(repo)/name).exists()]
+    resources = []
+    for p in paths:
+        if p.is_symlink():
+            raise HarnessError('Linked environment roots require a canonical external dependency grant')
+        record = resource_identity(p)
+        if any((p/name).is_symlink() for name in ('pyvenv.cfg', 'package.json', '.package-lock.json')):
+            raise HarnessError('Linked installation markers are not supported')
+        record['markers'] = [resource_identity(p/name) for name in
+                             ('pyvenv.cfg', 'package.json', '.package-lock.json') if p.is_dir() and (p/name).is_file()]
+        resources.append(record)
+    search = ':'.join([*environment['path'], '/usr/bin', '/bin'])
+    tools = {}
+    roots = [Path(p) for p in paths] + [Path('/usr'), Path('/bin')]
+    for name in environment['tools']:
+        found = shutil.which(name, path=search)
+        target = Path(found).resolve(strict=True) if found else None
+        if target and not any(target == root or root in target.parents for root in roots):
+            raise HarnessError('Executable resolves outside approved resource roots: ' + name)
+        tools[name] = resource_identity(target) if target else None
+    return {'resources': resources, 'tools': tools,
+            'locations': [resource_identity(p) for p in [*environment['path'], *environment['variables'].values()]]}
 
 
 def native_configuration(request, identity, scratch, auth_home, dependency_reads=()):
@@ -143,25 +247,14 @@ def native_configuration(request, identity, scratch, auth_home, dependency_reads
         raise HarnessError("Context-only specialists receive no repository or dependency grants")
     resources = []
     repo = Path(request["repo"]) if request["repo"] else None
-    if not isinstance(dependency_reads, (list, tuple)) or any(not isinstance(p, str) for p in dependency_reads):
-        raise HarnessError("Explicit dependency read paths required")
+    dependency_reads = dependency_paths(dependency_reads, repo, auth_home, scratch)
     for path in dependency_reads:
-        p = Path(path).resolve(strict=True)
-        if any(part.lower() in {'.ssh', '.aws', '.codex', '.env', 'credentials', 'secrets', 'auth.json', 'id_rsa', 'id_ed25519'} for part in p.parts):
-            raise HarnessError("Sensitive dependency read is not permitted")
-        if any((parent / '.git').is_file() or (parent / '.git/HEAD').exists() for parent in (p, *p.parents)):
-            raise HarnessError("Another repository is not a dependency execution grant")
-        if p in {Path('/usr'), Path('/home'), Path('/var'), Path('/run'), Path('/opt')}:
-            raise HarnessError("Dependency read must be narrow")
-        forbidden = [auth_home, scratch.parent, Path('/etc'), Path('/nix/store'), Path('/run/current-system/sw')]
-        if repo:
-            forbidden.append(repo)
-        if any(p == f or p in f.parents or f in p.parents for f in forbidden):
-            raise HarnessError("Dependency read overlaps protected roots")
-        if str(p) in fs or p == Path.home() or p in (auth_home, Path('/tmp'), Path('/')):
-            raise HarnessError("Dependency read conflicts with native boundary")
-        fs[str(p)] = "read"
-        resources.append(resource_identity(p))
+        fs[path] = 'read'
+        resources.append(resource_identity(path))
+    environment = development_environment(request.get('development_environment'))
+    if authority == 'context-only' and environment != ENVIRONMENT_DEFAULT:
+        raise HarnessError('Context-only specialists receive no project execution environment')
+    environment_locations(environment, repo, dependency_reads)
     if repo and access != "none":
         fs[str(repo)] = access
         if (request.get("snapshot") or {}).get("git_initialised") is not False:
@@ -196,6 +289,12 @@ def native_configuration(request, identity, scratch, auth_home, dependency_reads
                 "PYTHONDONTWRITEBYTECODE": "1", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
                 "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1",
                 "GIT_ALLOW_PROTOCOL": "", "GIT_PAGER": "cat"}
+    tool_env.update(environment['variables'])
+    tool_env['PATH'] = ':'.join([*environment['path'], '/usr/bin', '/bin'])
+    # Shared resources stay read-only; transient caches belong to this invocation.
+    tool_env.setdefault('XDG_CACHE_HOME', str(scratch / 'cache'))
+    tool_env.setdefault('npm_config_cache', str(scratch / 'npm-cache'))
+    tool_env.setdefault('PIP_CACHE_DIR', str(scratch / 'pip-cache'))
     # Full tables avoid dotted path interpretation. Strict native parsing must fail
     # unsupported keys; effective managed/account/project loading remains Gate 2.
     overrides = {"model_provider": "openai", "forced_login_method": "chatgpt", "web_search": "disabled",

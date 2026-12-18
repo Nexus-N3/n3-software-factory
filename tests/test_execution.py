@@ -973,3 +973,33 @@ def test_oa14_error_flood_keeps_existing_event_and_output_bounds(tmp_path):
                        tmp_path, {'PATH': '/usr/bin:/bin'}, '', other, other / 'final.json', timeout=5, limit=1024)
     assert record['outcome'] == 'output-limit' and record['cleanup_complete']
     assert len(json.dumps(record)) < 1024
+
+
+def test_new_manifests_then_human_provisioning_preserve_completed_work(native):
+    from conftest import approve
+    from engineering_harness.configuration import ENVIRONMENT_DEFAULT
+    h, repo, key, Fake, fake = native
+    # Reuse the trusted native transport fixture: source is written directly,
+    # unlike simulated source promotion, which correctly refuses blocked patches.
+    source = fake.read_text().replace("result['scope']=['demo.py']",
+        "result['scope']=['demo.py','package.json','package-lock.json','.gitignore']")
+    marker = "Path(args[args.index('--output-last-message')+1])"
+    insert = "if req['stage']=='implementation':\n Path('package.json').write_text('{}\\n')\n Path('.gitignore').write_text('node_modules/\\n.venv/\\n')\n result['outcome']='needs-clarification'\n"
+    fake.write_text(source.replace(marker, insert+marker))
+    for _ in range(3):
+        h.next(*key, Fake(), approve)
+    root, before = h.state(*key)
+    assert before['status'] == 'blocked' and before['stage'] == 'implementation'
+    reports_before = {v['path']:(root/v['path']).read_bytes() for v in before['artifacts'].values()}
+    h.save_project_environment('demo', {**ENVIRONMENT_DEFAULT, 'provisioning_files':['package-lock.json']}, [], 0,
+                               'Approve lockfile provisioning inside reviewed scope')
+    (repo/'node_modules').mkdir(); (repo/'node_modules/package.json').write_text('{}')
+    (repo/'package-lock.json').write_text('{"lockfileVersion":3}\n')
+    proposal = h.provisioning_preview(*key)
+    h.confirm_provisioning(*key, proposal['digest'], 'Human installed declared dependencies from the approved package source')
+    request = h.preview(*key, Fake())
+    assert request['stage'] == 'implementation' and request['scope'] == before['scope']
+    assert request['direction'][-1]['text'].startswith('Human installed')
+    assert h.state(*key)[1]['plan_binding'] == before['plan_binding']
+    assert h.state(*key)[1]['runs'] == before['runs']
+    assert all((root/name).read_bytes() == text for name,text in reports_before.items())

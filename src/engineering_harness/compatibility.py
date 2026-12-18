@@ -599,3 +599,77 @@ print('target write boundary passed')
         return [{'name': 'target-write-profile', 'result': 'passed' if passed else 'failed',
                  'target_layout': before, 'detail': 'Disposable replica of registered boundary layout; source/scratch positive writes, Git/environment write denial, sensitive/private read denial. Exit '
                  + str(result.returncode) + '. ' + result.stderr[:1500]}]
+
+
+def environment_status(harness, project):
+    """No subprocess on GET. Prior evidence remains immutable when inputs change."""
+    current = harness.project_environment(project)
+    reference = harness.profile(project).get('environment_diagnostic')
+    latest = None
+    if reference:
+        latest = read_json(safe_path(harness.project_dir(project),
+                           'evidence/environment-diagnostics/'+reference['id']+'/assessment.json'))
+        if digest(latest) != reference['digest']:
+            raise HarnessError('Environment diagnostic evidence changed; run diagnostics again')
+    try:
+        fresh = bool(latest and latest['environment'] == current and latest['contract_digest'] == contract_digest()
+                     and latest['identity'] == config.executable_identity())
+    except (OSError, HarnessError):
+        fresh = False  # Historical native evidence must not disable simulated work.
+    return {'environment': current, 'assessment': latest,
+            'status': latest['result'] if fresh else 'verification-required', 'current': fresh}
+
+
+def environment_diagnostics(harness, project):
+    """Explicit, no-turn native sandbox diagnostics. Never provision packages.
+
+    Execute only the Manager-selected executable names with --version, under the
+    same read-only repository/resource policy and exact shell environment used
+    by specialists. Host resolution alone is not execution evidence.
+    """
+    environment = harness.project_environment(project)
+    profile = harness.profile(project)
+    repo = Path(profile['repo'])
+    identity = config.executable_identity()
+    contract = contract_digest()
+    root = harness.project_dir(project)/'evidence'/'environment-diagnostics'/uid()
+    root.mkdir(parents=True, mode=0o700)
+    checks = []
+    with tempfile.TemporaryDirectory(prefix='environment-', dir=root) as location:
+        work = Path(location)
+        scratch, auth = work/'scratch', work/'native-home'
+        scratch.mkdir(mode=0o700); auth.mkdir(mode=0o700)
+        request = {'stage':'planning', 'role':'planner', 'authority':'read-only', 'repo':str(repo),
+                   'snapshot': {'git_initialised': (repo/'.git').is_dir()}, 'reasoning':'medium',
+                   'development_environment': environment['configuration']}
+        configuration = config.native_configuration(request, identity, scratch, auth, environment['dependency_reads'])
+        flags = [arg for key, value in configuration['overrides'].items() for arg in ('-c', key+'='+config.toml(value))]
+        shell = configuration['overrides']['shell_environment_policy']['set']
+        # sandbox invokes an OS process, not exec/app-server or any inference RPC.
+        prefix = [identity['path'], *flags, 'sandbox', '-P', 'factory-role', '--cd', str(repo), '--',
+                  '/usr/bin/env', '-i', *(k+'='+v for k,v in shell.items())]
+        provider_env = {'PATH':'/usr/bin:/bin', 'HOME':str(auth), 'CODEX_HOME':str(auth), 'TMPDIR':str(scratch), 'LC_ALL':'C'}
+        for name in environment['configuration']['tools']:
+            host = environment['identities']['tools'][name]
+            try:
+                result = _run([*prefix, name, '--version'], provider_env, repo)
+                checks.append({'name':name, 'host_available':host is not None, 'host_identity':host,
+                               'result':'passed' if result.returncode == 0 else 'failed',
+                               'exit_code':result.returncode, 'output':(result.stdout+result.stderr)[:2000]})
+            except (OSError, HarnessError, subprocess.SubprocessError) as exc:
+                checks.append({'name':name, 'host_available':host is not None, 'host_identity':host,
+                               'result':'incomplete', 'output':str(exc)[:1000]})
+        projected = {'filesystem':configuration['overrides']['permissions']['factory-role']['filesystem'],
+                     'network':False, 'shell_environment':shell, 'authority':'read-only'}
+    fresh = environment == harness.project_environment(project) and identity == config.executable_identity() and contract == contract_digest()
+    result = ('passed' if checks and all(c['result']=='passed' for c in checks) and fresh else 'incomplete')
+    value = {'id':root.name, 'assessed_at':now(), 'identity':identity, 'contract_digest':contract,
+             'environment':environment, 'profile':projected, 'checks':checks, 'result':result,
+             'limitations':['Version checks establish executable startup, not installed package completeness or browser launch. Run project validation separately.',
+                            'Repository is read-only. Source-write compatibility and each specialist invocation require their existing separate approvals.',
+                            'Resource identities cover roots, selected executables and installation markers; explicitly save/refresh after any provisioning, including in-place package updates.']}
+    write_json(root/'assessment.json', value)
+    profile = harness.profile(project)
+    profile['environment_diagnostic'] = {'id':root.name, 'digest':digest(value)}
+    write_json(harness.project_dir(project)/'project.json', profile)
+    return value

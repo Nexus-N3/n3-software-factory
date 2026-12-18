@@ -209,6 +209,104 @@ class Harness:
         write_json(path / "project.json", value)
         return value
 
+    def project_environment(self, project):
+        from .configuration import (development_environment, dependency_paths, environment_locations,
+                                    environment_resources)
+        profile = self.profile(project)
+        repo = codex_repository(profile) if profile['repo'] else None
+        environment = development_environment(profile.get('development_environment'))
+        forbidden = [self.home, self.process_root, *(Path(p['repo']) for p in self.list_projects() if p['repo'])]
+        dependencies = dependency_paths(profile.get('dependency_reads', []), repo, Path.home()/'.codex',
+                                        self.home/'environment-scratch'/'scratch', forbidden)
+        environment_locations(environment, repo, dependencies)
+        if not repo and (dependencies or environment['path'] or environment['variables'] or environment['tools']):
+            raise HarnessError('Context-only projects receive no development resource grants')
+        return {'configuration': environment, 'dependency_reads': dependencies,
+                'identities': environment_resources(repo, dependencies, environment)}
+
+    def save_project_environment(self, project, value, dependencies, expected_revision, reason):
+        from .configuration import development_environment
+        profile = self.profile(project)
+        previous = profile.get('development_environment')
+        current_revision = previous['revision'] if previous else 0
+        if type(current_revision) is not int or current_revision != expected_revision or not reason.strip():
+            raise HarnessError('Current environment revision and Manager reason required')
+        value = development_environment({**value, 'revision': expected_revision + 1})
+        # Validate a prospective profile without changing the saved project.
+        from .configuration import dependency_paths, environment_locations, environment_resources
+        repo = codex_repository(profile) if profile['repo'] else None
+        if not repo:
+            raise HarnessError('Development environment requires a repository project')
+        forbidden = [self.home, self.process_root, *(Path(p['repo']) for p in self.list_projects() if p['repo'])]
+        dependencies = dependency_paths(dependencies, repo, Path.home()/'.codex',
+                                        self.home/'environment-scratch'/'scratch', forbidden)
+        environment_locations(value, repo, dependencies)
+        identities = environment_resources(repo, dependencies, value)
+        record = {'at': now(), 'author': 'Manager', 'reason': reason, 'previous': previous,
+                  'previous_dependency_reads': profile.get('dependency_reads', []),
+                  'configuration': value, 'dependency_reads': dependencies, 'identities': identities}
+        write_json(self.project_dir(project)/'evidence'/'development-environment'/f'{uid()}.json', record)
+        profile.update(development_environment=value, dependency_reads=dependencies)
+        write_json(self.project_dir(project)/'project.json', profile)
+        return record
+
+    def environment_diagnostics(self, project):
+        from .compatibility import environment_diagnostics
+        return environment_diagnostics(self, project)
+
+    def provisioning_preview(self, project, kind, activity):
+        root, state = self.state(project, kind, activity)
+        if (kind != 'engineering' or state['status'] not in {'awaiting', 'blocked'}
+                or state.get('reconciliation_required') or state.get('git_operation_pending')
+                or state['status'] == 'blocked' and not state.get('clarification_request')):
+            raise HarnessError('Provisioning continuation requires an awaiting stage or specialist clarification, with recovery complete')
+        self._inputs(root, state)
+        profile = self.profile(project)
+        observed = direct_snapshot(codex_repository(profile))
+        before = state.get('expected_native_snapshot') or state['expected_snapshot']
+        for field in ('head', 'branch', 'index', 'git_metadata', 'identity'):
+            if field in before and before[field] != observed[field]:
+                raise HarnessError('Provisioning cannot accept Git or repository identity changes; reconcile separately')
+        changes = observed_changes(before, observed)
+        environment = self.project_environment(project)
+        approved = environment['configuration']['provisioning_files']
+        if any(c['path'] not in approved or not engineering_path(c['path'])
+               or not in_scope(c['path'], state['scope'], state.get('scope_roots', []))
+               or c['path'] in set(state['protected']) - set(state.get('adopted_paths', [])) for c in changes):
+            raise HarnessError('Provisioning changes must be explicitly listed, within reviewed scope and outside protected owner work; use revision/reconciliation for other changes')
+        process = load_process(self.process_root, kind)['digest']
+        if process != state['process_hash']:
+            raise HarnessError('Process baseline changed; edit the plan for renewed plan review or use Request revision / replan first')
+        proposal = {'activity': [project, kind, activity], 'approval_version': state['approval_version'],
+                    'stage': state['stage'], 'repo': profile['repo'], 'repository': observed,
+                    'environment': environment, 'changes': changes,
+                    'diff': direct_diff(codex_repository(profile)),
+                    'contents': {c['path']: read_text(safe_path(codex_repository(profile), c['path']), 1_000_000)
+                                 for c in changes if c['after'] is not None},
+                    'effect': 'Record human provisioning and retain the current stage, plan and findings. Review compatibility and authorise any specialist separately.'}
+        return {**proposal, 'digest': digest(proposal)}
+
+    def confirm_provisioning(self, project, kind, activity, expected_digest, reason):
+        proposal = self.provisioning_preview(project, kind, activity)
+        if not reason.strip() or proposal['digest'] != expected_digest:
+            raise HarnessError('Provisioning preview became stale or Manager rationale is missing')
+        root, state = self.state(project, kind, activity)
+        path = 'evidence/provisioning-' + uid() + '.json'
+        write_json(root/path, {**proposal, 'author': 'Manager', 'reason': reason, 'at': now()})
+        state.setdefault('owner_inputs', []).append({'evidence': path, 'reason': reason, 'changes': proposal['changes']})
+        state['expected_native_snapshot'] = proposal['repository']
+        state['expected_snapshot'] = self.repo_state(self.profile(project), kind)
+        if state['status'] == 'blocked':
+            origin = state.pop('clarification_request')
+            state['stage'] = origin['stage']
+            state.setdefault('direction', []).append({'id': uid(), 'at': now(), 'kind': 'clarification-response',
+                'origin': 'Manager', 'text': reason, 'run': origin['run'], 'stage': origin['stage'], 'handling': 'context'})
+        state['status'] = 'awaiting'
+        state['message'] = 'Human provisioning recorded; review environment diagnostics and approve continuation separately.'
+        state['decisions'].append({'action': 'confirm-provisioning', 'at': now(), 'reason': reason, 'approval': proposal})
+        self.event(state, 'provisioning-confirmed', reason=reason, evidence=path)
+        self.save(root, state)
+
     def list_projects(self):
         return [self.profile(p.name) for p in sorted(self.projects.iterdir()) if p.is_dir() and (p / "project.json").is_file()]
 
@@ -551,14 +649,31 @@ class Harness:
         self.event(state, 'clarification-responded', **entry)
         self.save(root, state)
 
-    def edit_document(self, project, kind, activity, name, text, expected_sha):
+    @staticmethod
+    def editable_document(state, name):
+        if (state['status'] not in {'awaiting', 'human-action', 'ready-to-close', 'closed'}
+                or any(state.get(key) for key in ('reconciliation_required', 'git_operation_pending', 'document_delivery_pending'))
+                or name not in state['artifacts']):
+            return False
+        if state['kind'] == 'engineering':
+            return (name == 'implementation-plan.md' and state['status'] == 'awaiting'
+                    and state['stage'] in {'plan-review', 'implementation'}
+                    and not any(d.get('action') == 'approve-run' and d.get('stage') == 'implementation' for d in state['decisions'])
+                    and not any(r['stage'] == 'implementation' for r in state['runs']))
+        return state['kind'] in {'documentation', 'operational-guidance'} and name in {'tutorial.md', 'example.md', 'guide.md'}
+
+    @staticmethod
+    def plan_contract(state):
+        return {key: copy.deepcopy(state.get(key, [])) for key in
+                ('scope', 'scope_roots', 'adopted_paths', 'proposed_test_commands')}
+
+    def edit_document(self, project, kind, activity, name, text, expected_sha, *, preserve_contract=False):
         root, state = self.state(project, kind, activity)
-        if (kind not in {'documentation', 'operational-guidance'} or name not in {'tutorial.md', 'example.md', 'guide.md'}
-                or state['status'] not in {'awaiting', 'human-action', 'ready-to-close', 'closed'} or state.get('reconciliation_required')
-                or state.get('git_operation_pending') or state.get('document_delivery_pending')
-                or name not in state['artifacts'] or state['artifacts'][name]['sha256'] != expected_sha
+        if (not self.editable_document(state, name) or state['artifacts'][name]['sha256'] != expected_sha
                 or not text.strip() or len(text.encode()) > 1_000_000):
-            raise HarnessError('Edit a current documentation or guidance deliverable revision')
+            raise HarnessError('Edit a current documentation, guidance or eligible engineering plan revision before implementation authorisation')
+        if kind == 'engineering' and not preserve_contract:
+            raise HarnessError('Confirm the structured scope and validation contract is unchanged; material changes require Request revision / replan')
         self._inputs(root, state)
         parent = copy.deepcopy(state['artifacts'][name])
         content = PROVENANCE_MARKERS[2] + '\n\n' + document_body(text)
@@ -570,7 +685,16 @@ class Harness:
         state.pop('delivery_review', None)
         if state.get('delivery_commit'):
             state.setdefault('previous_document_commits', []).append(state.pop('delivery_commit'))
-        state['stage'] = 'doc-review' if kind == 'documentation' else 'guide-review'
+        if kind == 'engineering':
+            state['artifacts'][name]['structured_contract'] = self.plan_contract(state)
+            state['plan_reviewed'], state['plan_binding'] = False, None
+            state.pop('plan_review_disposition', None)
+            if state.get('reviewed_validation'):
+                state.setdefault('previous_validation_assurance', []).append(state.pop('reviewed_validation'))
+            if state.get('validation_selection'):
+                state.setdefault('previous_validation_selections', []).append(state.pop('validation_selection'))
+            state['process_hash'] = load_process(self.process_root, kind)['digest']
+        state['stage'] = 'plan-review' if kind == 'engineering' else 'doc-review' if kind == 'documentation' else 'guide-review'
         state['status'] = 'awaiting'
         state['message'] = 'Manager-authored revision saved; review outstanding for this revision.'
         self.event(state, 'document-edited', document=path, parent=parent, author='Manager')
@@ -720,6 +844,14 @@ class Harness:
                    "dependency_reads": [] if authority == "context-only" else p.get("dependency_reads", []),
                    "test_execution": "disabled in simulated provider", "timeout_seconds": timeout,
                    "restrictions": "No live agents, network, external command execution, Git mutations or deployments"}
+        if authority != 'context-only':
+            environment = self.project_environment(s['project'])
+            request['development_environment'] = environment['configuration']
+            request['environment_resources'] = environment['identities']
+            from .compatibility import environment_status
+            diagnostics = environment_status(self, s['project']) if p.get('environment_diagnostic') else None
+            request['environment_diagnostic'] = {'status': diagnostics['status'] if diagnostics else 'verification-required',
+                'reference': p.get('environment_diagnostic'), 'current': bool(diagnostics and diagnostics['current'])}
         instruction = getattr(backend, 'manager_instructions', '')
         if not isinstance(instruction, str) or len(instruction) > 16000:
             raise HarnessError('Invocation-specific Manager instructions must be at most 16,000 characters')

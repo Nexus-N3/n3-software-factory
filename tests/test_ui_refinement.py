@@ -589,11 +589,14 @@ function page(available) {
  const form = {dataset:{},querySelector: () => notice, addEventListener: (name, callback) => events[name] = callback};
  const select = {value:'simulated', dataset:{providerKey:'/projects/factory-test/engineering/native-validation', codexAvailable:String(available)},
   closest: () => form, addEventListener: (name, callback) => events[name] = callback};
- vm.runInNewContext(source, {
+ const context = vm.createContext({
   document:{querySelector: selector => selector === '[data-provider-submit]' ? button : null,
    querySelectorAll: selector => selector === '[data-provider-key]' ? [select] : []},
   localStorage:{getItem:key => stored.get(key), setItem:(key,value) => stored.set(key,value)}
  });
+ vm.runInContext(source, context);
+ vm.runInContext(source, context); // document replacement reinitializes in the same window
+
  return {select,button,notice,events,form};
 }
 let activity = page(true);

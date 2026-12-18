@@ -166,7 +166,7 @@ def test_completed_execution_is_independent_of_awaiting_workflow(setup):
     assert info['stage'] == 'plan-review' and info['transport_outcome'] is None
     app = create_app(h.home, ROOT)
     html = call_ui(app, 'activity_view', **dict(zip(('project', 'kind', 'activity'), key))).body.decode()
-    assert 'Latest execution · Completed' in html
+    assert 'Latest execution · Completed' in re.sub(r'<[^>]+>', '', html)
     assert 'data-execution-field="status">Completed<' in html
     assert 'Specialist outcome' in html and 'Transport outcome' in html
     # Raw dictionaries remain in technical details only.

@@ -1,4 +1,7 @@
 'use strict';
+// A rendered form preview replaces the document in the same window.
+// Keep each initialization local so new controls retain their enhancements.
+(() => {
 for (const button of document.querySelectorAll('[data-copy-command]')) {
   button.addEventListener('click', async () => {
     try { await navigator.clipboard.writeText(button.dataset.copyCommand); button.textContent = 'Copied'; }
@@ -269,3 +272,4 @@ for (const editor of document.querySelectorAll('[data-request-editor]')) {
     edited = false;
   });
 }
+})();

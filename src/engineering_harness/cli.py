@@ -132,6 +132,8 @@ def parser():
     ui.add_argument("--port", type=int, default=8765)
     settings = groups.add_parser("settings", help="validated factory/specialist defaults").add_subparsers(dest="action", required=True)
     settings.add_parser("show")
+    settings.add_parser("environment-status", help="project environment and retained restricted diagnostics").add_argument("--project", required=True)
+    settings.add_parser("environment-diagnose", help="run approved local runtime diagnostics; no inference").add_argument("--project", required=True)
     settings.add_parser("codex-status", help="detected installed identity and local compatibility acceptance").add_argument("--project")
     settings.add_parser("codex-verify", help="run local native diagnostics without a model turn").add_argument("--project")
     codex_accept = settings.add_parser("codex-accept", help="explicitly accept a successful local compatibility assessment")
@@ -262,6 +264,12 @@ def main(argv=None):
                 time.sleep(1)
         with h.guard():
             if args.group == "settings":
+                if args.action.startswith('environment-'):
+                    from .compatibility import environment_status
+                    result = (h.environment_diagnostics(args.project) if args.action == 'environment-diagnose'
+                              else environment_status(h, args.project))
+                    print(json.dumps(result, indent=2))
+                    return 0 if result.get('result', result.get('status')) == 'passed' else 1
                 if args.action.startswith('codex-'):
                     from . import compatibility
                     from .repository import codex_repository

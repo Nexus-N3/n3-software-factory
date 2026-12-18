@@ -349,3 +349,80 @@ With current installed compatibility accepted, commission documentation or opera
 The CLI uses the same service. Create an activity with `harness docs create PROJECT ACTIVITY --requirements BRIEF.md` or `harness ops create PROJECT ACTIVITY --requirements BRIEF.md`. Inspect `harness docs readiness PROJECT ACTIVITY` or the corresponding `ops` command. Run `harness docs next PROJECT ACTIVITY --provider codex --preview`, then repeat without `--preview` to review and explicitly approve one invocation. Substitute `ops` for guidance. Existing finding decisions, revisions, observation/help/review and close commands retain their normal workflow gates. Every next invocation needs fresh approval.
 
 An owner-controlled application reload is required to load changed application code. Compatibility fingerprints change with these corrections. Verify and explicitly accept current installed compatibility before native use. Engineering scoped writes additionally require current accepted target-layout verification. Documentation has no target write authority. PDF import requires the host tools listed in UI onboarding. Genuine specialist competence and authenticated operational acceptance remain separate obligations.
+
+## Project development environments and human provisioning (ENV-01)
+
+Use the project's **Repository and write compatibility** link to open Settings for that project. **Project development environment** applies to engineering and documentation specialists at every applicable stage. Operational guidance stays context-only. No host environment is inherited and command networking remains disabled.
+
+Enter existing canonical executable search directories, narrow external dependency read locations, optional resource-location variables, diagnostic executable names and outstanding provisioning notes. Approve with a reason and `APPROVE`. Adding a runtime's `bin` to PATH does not grant filesystem access: also approve its narrow installation root. Never grant a home directory, another checkout, a general cache root, credentials or a private configuration directory. Internal `.venv`, `venv` and `node_modules` remain read-only; transient caches default to invocation scratch. Shared package caches and browser installations need their own narrow read grants. Resource variables are a fixed path-only allowlist, not arbitrary shell variables or loader options.
+
+Run **Restricted environment diagnostics** explicitly. These execute only the selected names with `--version` under the native read-only policy and consume no inference. Host availability, restricted startup and pending provisioning are separate facts. Diagnostic evidence records exact grants, environment, executable identities and native version. Re-saving after provisioning (including in-place package updates) increments the project environment revision; changed inputs make previous diagnostics historical and invalidate invocation previews. Root, selected executable, explicit resource-location and installation-marker identities are bound without crawling entire installed package trees. Save/refresh after every package update even if a directory's top-level metadata did not change.
+
+CLI equivalents for inspection and explicit diagnostics:
+
+```bash
+harness settings environment-status --project PROJECT
+harness settings environment-diagnose --project PROJECT
+```
+
+These do not install dependencies, approve compatibility or invoke a specialist. Version checks alone do not prove package completeness, test success or browser launch. Review separately approved local verification results. Installed Codex compatibility and project write-profile acceptance remain separate gates; a new `.venv` or `node_modules` changes the write layout and requires renewed write-profile verification/acceptance.
+
+### New projects and manifests
+
+1. Review the structured plan scope before implementation. It must include required manifests, lockfiles, ignore files and maintained tests. A Markdown plan amendment cannot add structured authority. Material changes use **Request revision / replan** with explicit instructions.
+2. If manifests do not yet exist, provision the runtime first. Authorise implementation to create the manifests and ignore rules within reviewed scope. The specialist reports missing dependencies with `needs-clarification` and precise human setup instructions; its completed files, reports and stage remain retained. Do not run package installation speculatively against nonexistent manifests.
+3. With the specialist stopped, the Manager provisions dependencies outside the Factory using their own approved package sources and authority. The Factory never starts package downloads or install scripts. Keep installed environments ignored before installation. Package managers may generate or update lockfiles; list those exact repository-relative paths in **Human provisioning files**. They must already lie within the reviewed scope and must not overlap protected pre-existing work.
+4. Save/refresh the approved project environment after provisioning, including cache/browser resources and completed/outstanding setup notes. Run restricted diagnostics. Return to the activity and choose **Review human provisioning and continuation**. Inspect exact source changes/content, unchanged Git identity and the environment. Supply a rationale and type `APPROVE`. This records human input, updates the expected source snapshot and returns a clarification-blocked activity to the same stage. It does not erase its original baseline, plan, findings or evidence, retry a failed process, waive compatibility or launch a specialist.
+5. Re-verify and explicitly accept project write compatibility if its protected layout changed. Preview the next invocation and explicitly approve continuation. The specialist verifies the installed dependencies and continues its existing stage. Other source edits, Git changes, recovery failures or material scope changes retain their existing revision/reconciliation requirements. Review provisioning before attempting the next specialist preview; unexpected source drift still fails closed.
+
+### Python example
+
+The Manager can use ordinary local provisioning commands after a suitable manifest has been created and reviewed:
+
+```bash
+cd /absolute/project
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+# Or the project's documented pyproject.toml/lockfile installation command.
+```
+
+Set the executable search directory to `/absolute/project/.venv/bin`. Optionally set `VIRTUAL_ENV` to the canonical venv root. A system interpreter under `/usr` is covered by the existing system runtime policy; an interpreter installed elsewhere also needs its narrow runtime read grant. The controller checks external venv interpreter targets. Keep pip's writes in the Manager provisioning step; specialist checks read the installed venv. If no requirements manifest exists, first follow the new-project sequence above. Do not install unrelated system packages or use system-site-packages to mask missing requirements.
+
+### Node.js example
+
+For the installed Node 24 runtime, configure:
+
+```text
+Executable search directory:
+/home/mike/.local/node/node-v24.23.0-linux-x64/bin
+
+Approved dependency read location:
+/home/mike/.local/node/node-v24.23.0-linux-x64
+
+Diagnostic tools (separate lines):
+node
+npm
+npx
+```
+
+On the verified workstation, npm's OpenSSL startup tries to read `/etc/ssl/openssl.cnf`; the native policy denies `/etc`. Keep that denial. The Manager may place a reviewed **public runtime configuration** copy in a dedicated per-project resource directory, approve that directory read-only and set `OPENSSL_CONF` to the copy's canonical path. Do not copy private keys, credentials or general `/etc` contents. This was required for the native npm/npx diagnostic here; the runtime-only Node version check was insufficient.
+
+After the specialist has created `package.json` and ignore rules, the Manager runs `npm install` to establish the initial lockfile and installed dependencies, or `npm ci` when a current lockfile already exists, using the project's documented flags and approved package source. These are human operations, not specialist networking permissions. Review install scripts under that authority. Keep `node_modules/` ignored. Configure `node_modules/.bin` as an additional search directory when project-local tools need direct executable lookup. Its installation root is already read-only; external symlink targets require separately approved resource roots. Prefer project-local installed tools over `npx` commands that attempt downloads.
+
+A provisioning cache can live outside the source tree. Grant only the project-specific cache location if later checks need to read it; do not make a shared cache writable to specialists. Where browser tests are intended to run within the restricted specialist environment, provision browser packages/binaries separately, grant the exact browser installation root and use path hints such as `PLAYWRIGHT_BROWSERS_PATH` or `PUPPETEER_EXECUTABLE_PATH`. Font configuration and font directories can likewise be approved as explicit resource paths; `/etc` remains denied. Browser profiles, downloads and test output belong in invocation scratch or other already reviewed writable source locations.
+
+**Verified limitation:** the installed Chrome 151 binary fails during IPC initialisation under the current native command sandbox's socket restrictions, even when supplied as an approved runtime and launched with supported isolated-test flags. No network/seccomp protection was relaxed to work around this. Chrome version availability does not establish restricted browser-test capability.
+
+**Human-led UI verification:** restricted specialist browser execution is not a mandatory Factory capability. The Manager may execute browser-dependent verification outside the restricted specialist environment using ordinary project development procedures.
+
+Automated UI tests should focus on meaningful, repeatable functional behaviour. Visual design, layout, readability, usability, interaction quality and final product acceptance remain human responsibilities.
+
+Record human-executed checks, results and observations against the relevant repository revision using the existing activity observation and acceptance mechanisms. Distinguish human verification from specialist-executed checks.
+
+Unavailable restricted browser automation is not itself an application defect or a blocker to activity progression, provided applicable verification and acceptance obligations are addressed. Do not weaken execution security or introduce additional browser infrastructure solely to automate human-led verification.
+
+## Manager editing of engineering plans (OA-21)
+
+Open the current implementation plan and choose **Edit** before implementation has been authorised. The shared Markdown editor provides **Preview**, **Save revision** and **Cancel**. The editor displays the structured file scope, scope roots, adopted paths and proposed validation commands. Saving requires confirmation that these remain the structured authority. For material changes, Cancel and use **Request revision / replan**; editing Markdown cannot broaden filesystem permissions or change structured scope/commands.
+
+Saving creates a Manager-authored report with its parent revision, preserves all previous reports and findings, supersedes current plan/validation assurance and command selections, adopts the current process baseline, and returns to **plan review**. Historical validation selections/assurance remain retained. The next specialist receives the amended plan. The Manager can commission independent plan review or use the existing explicit **Manager plan acceptance without independent review** preview and rationale. Git preparation, compatibility and implementation approval remain separate. The editor cannot reopen a running/failed process or edit plans after an implementation invocation has already been authorised. No Codex invocation is needed to edit, preview, save or cancel.

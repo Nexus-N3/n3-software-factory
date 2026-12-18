@@ -659,7 +659,8 @@ def create_app(home, process_root, port=8765):
                     context_choices=[d for d in h.project_documents(project) if (d['kind'],d['activity']) != (kind,activity)],
                     startup=worker.get('startup') or {}, accepted_plan=plan_accepted(s),
                     selected_provider=provider, evidence=evidence, recovery=h.recovery_readiness(*key), s=s,
-                    url=key_path(key), docs=docs, chosen=chosen, comparison=comparison, diff=diff, snapshot=snapshot,
+                    url=key_path(key), docs=docs, chosen=chosen,
+                    document_editable=bool(chosen and h.editable_document(s, chosen['logical']) and s['artifacts'][chosen['logical']]['path']==chosen['path'] and not running), comparison=comparison, diff=diff, snapshot=snapshot,
                     running=running, documents=list(latest.values()), latest=latest, revisions=revisions,
                     feedback=feedback, timeline=timeline(s, docs), controls=controls(s, running, profile['fixture']),
                     repo=profile['repo'], fixture=profile['fixture'], correction_selected=any(active_finding(f) for f in s['findings']),
@@ -671,11 +672,12 @@ def create_app(home, process_root, port=8765):
     def document_edit(request: Request, project: str, kind: str, activity: str, name: str):
         key = (project, kind, activity)
         root, state = raw(key)
-        if kind not in {'documentation', 'operational-guidance'} or name not in {'guide.md', 'tutorial.md', 'example.md'} or name not in state['artifacts']:
+        if not h.editable_document(state, name):
             raise HarnessError('Choose a generated documentation deliverable')
         rec = state['artifacts'][name]
         return page(request, 'edit.html', url=key_path(key), name=name, sha=rec['sha256'],
-                    text=document_body(read_text(safe_path(root, rec['path']))), preview=False)
+                    text=document_body(read_text(safe_path(root, rec['path']))), preview=False,
+                    plan_contract=h.plan_contract(state) if kind=='engineering' else None, preserve_contract=False)
 
     @app.get('/projects/{project}/{kind}/{activity}/export/{name}')
     def document_export(request: Request, project: str, kind: str, activity: str, name: str):
@@ -714,10 +716,44 @@ def create_app(home, process_root, port=8765):
 
     @app.get('/settings', response_class=HTMLResponse)
     def settings(request: Request, project: str = ''):
-        from .compatibility import status
+        from .compatibility import status, environment_status
         target = str(codex_repository(h.profile(project))) if project else None
-        return page(request, 'settings.html', config=h.execution_settings(), compatibility=status(h.home, target),
+        environment = None
+        environment_config = None
+        if project:
+            from .configuration import ENVIRONMENT_DEFAULT
+            profile = h.profile(project)
+            environment_config = profile.get('development_environment', ENVIRONMENT_DEFAULT)
+            try:
+                environment = environment_status(h, project)
+            except (HarnessError, OSError, ValueError) as exc:
+                environment = {'status':'verification-required', 'current':False, 'assessment':None, 'error':str(exc)}
+        return page(request, 'settings.html', environment=environment, environment_config=environment_config,
+                    dependency_reads=h.profile(project).get('dependency_reads', []) if project else [],
+                    config=h.execution_settings(), compatibility=status(h.home, target),
                     compatibility_project=project, home=str(h.home), process=str(h.process_root))
+
+    @app.post('/settings/environment/save')
+    def save_environment(request: Request):
+        f = request.state.fields
+        if f.get('approval') != 'APPROVE':
+            raise HarnessError('Explicit Manager approval of development resource grants required')
+        value = {'revision':int(f.get('revision', '-1')), 'path':f.get('path', '').splitlines(),
+                 'variables':json.loads(f.get('variables', '{}')), 'tools':f.get('tools', '').splitlines(),
+                 'provisioning_files':f.get('provisioning_files', '').splitlines(), 'provisioning':f.get('provisioning', '')}
+        with h.guard():
+            h.save_project_environment(f.get('project', ''), value, f.get('dependency_reads', '').splitlines(),
+                                       value['revision'], f.get('reason', ''))
+        return RedirectResponse('/settings?project='+identifier(f['project'])+'#development-environment', 303)
+
+    @app.post('/settings/environment/diagnose')
+    def diagnose_environment(request: Request):
+        f = request.state.fields
+        if f.get('confirmation') != 'yes':
+            raise HarnessError('Explicit local diagnostic request required')
+        with h.guard():
+            h.environment_diagnostics(f.get('project', ''))
+        return RedirectResponse('/settings?project='+identifier(f['project'])+'#development-environment', 303)
 
     @app.post('/settings/codex/verify')
     def verify_codex(request: Request):
@@ -833,6 +869,9 @@ def create_app(home, process_root, port=8765):
                 method = h.response_recovery_preview if action == 'recover-response' else h.plan_bypass_preview
                 req = method(*key)
                 binding = req['digest']; payload = None
+            elif action == 'confirm-provisioning':
+                req = h.provisioning_preview(*key)
+                binding = req['digest']; payload = None
             elif action == 'skip-review':
                 req = h.review_bypass_preview(*key)
                 binding = req['digest']; payload = None
@@ -896,10 +935,10 @@ def create_app(home, process_root, port=8765):
             if not entry or entry[0] != key or busy():
                 raise HarnessError('Expired/used preview or another invocation is active')
             _, action, binding, payload = entry
-            if action in {'reconcile', 'recover-response', 'skip-plan-review', 'skip-review'}:
+            if action in {'reconcile', 'recover-response', 'skip-plan-review', 'skip-review', 'confirm-provisioning'}:
                 with h.guard():
                     method = {'reconcile': h.reconcile, 'recover-response': h.recover_response,
-                              'skip-plan-review': h.bypass_plan_review, 'skip-review': h.bypass_review}[action]
+                              'skip-plan-review': h.bypass_plan_review, 'skip-review': h.bypass_review, 'confirm-provisioning': h.confirm_provisioning}[action]
                     method(*key, binding, f.get('reason', ''))
                 return RedirectResponse(url, 303)
             worker.update(key=key, error=None, error_run=None, startup=(payload or {}).get('startup'))
@@ -930,9 +969,18 @@ def create_app(home, process_root, port=8765):
             elif op == 'select-context':
                 h.select_project_documents(*key, [name[8:] for name, value in f.items() if name.startswith('context-') and value == 'yes'], int(f.get('version', '-1')))
             elif op in {'preview-document', 'save-document'}:
+                root, state = raw(key)
+                name = f.get('name', '')
+                if (not h.editable_document(state, name) or state['artifacts'][name]['sha256'] != f.get('sha')
+                        or not text.strip() or len(text.encode()) > 1_000_000):
+                    raise HarnessError('Select a current editable document revision')
                 if op == 'preview-document':
-                    return page(request, 'edit.html', url=url, name=f.get('name'), sha=f.get('sha'), text=text, preview=True)
-                h.edit_document(*key, f.get('name', ''), text, f.get('sha', ''))
+                    return page(request, 'edit.html', url=url, name=name, sha=f.get('sha'), text=text, preview=True,
+                                plan_contract=h.plan_contract(state) if kind=='engineering' else None,
+                                preserve_contract=f.get('preserve_contract')=='yes')
+                h.edit_document(*key, name, text, f.get('sha', ''), preserve_contract=f.get('preserve_contract')=='yes')
+                _, updated = raw(key)
+                return RedirectResponse(url+'?report='+digest(updated['artifacts'][name]['path']), 303)
             elif op == 'feedback-disposition':
                 h.feedback_disposition(*key, f.get('feedback',''), f.get('disposition',''), reason)
             elif op == 'direction':

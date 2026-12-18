@@ -2,10 +2,13 @@
 {% block content %}
 <div class="approval-page"><h1>Edit {{ name }}</h1>
 <p>Save a Manager-authored revision. Review and acceptance will apply to the new revision. Earlier documents and evidence remain in history.</p>
+{% if plan_contract %}<p class="alert">Saving an amended plan returns this activity to plan review and adopts the current process baseline. Markdown cannot change structured scope, validation commands or execution authority. Prior validation assurance and command selections are superseded; the structured command proposal below returns to review. For material changes, Cancel and use Request revision / replan in the activity.</p>
+<details open><summary>Structured engineering contract · unchanged by this editor</summary><pre>{{ plan_contract|tojson(indent=2) }}</pre></details>{% endif %}
 <form method="post" action="{{ url }}/action">{{ csrf_field(csrf) }}
 <input type="hidden" name="name" value="{{ name }}"><input type="hidden" name="sha" value="{{ sha }}">
 <label>Markdown<textarea name="text" rows="24" required>{{ text }}</textarea></label>
-<button name="action" value="preview-document">Preview</button>
+<button name="action" value="preview-document" formnovalidate>Preview</button>
+{% if plan_contract %}<label class="check"><input type="checkbox" name="preserve_contract" value="yes" required {% if preserve_contract %}checked{% endif %}>This amendment retains the structured scope and validation contract shown above. Any conflicts require revision/replan before implementation.</label>{% endif %}
 <button class="primary" name="action" value="save-document">Save revision</button>
 <a class="button" href="{{ url }}">Cancel</a>
 </form>{% if preview %}<section class="panel"><h2>Preview · unsaved</h2><article class="markdown">{{ text|markdown }}</article></section>{% endif %}</div>
