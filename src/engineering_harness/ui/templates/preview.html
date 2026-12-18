@@ -2,7 +2,8 @@
 {% block content %}
 <div class="approval-page">
 <div class="eyebrow"><a href="{{ url }}">Back to activity</a> / Approval</div>
-<h1>{{ 'Authorise an explanation' if action=='ask' else 'Review proposed action' }}</h1>
+{% set action_titles = {'ask':'Authorise an explanation', 'reconcile':'Confirm repository state and resume planning', 'recover-response':'Recover the current engineering stage', 'skip-plan-review':'Accept plan and skip independent plan review', 'skip-review':'Accept following Manager review', 'prepare-git':'Review Git preparation', 'commit':'Commit accepted work locally', 'confirm-git-state':'Confirm the inspected Git state', 'transfer':'Deliver accepted documentation'} %}
+<h1>{{ ('Commission a read-only hygiene assessment' if req.purpose=='hygiene' and req.stage=='independent-review' else outcomes.get(req.stage, req.stage|human)) if action=='run' else action_titles.get(action, action|human) }}</h1>
 <div class="panel approval">
 {% if action=='ask' %}
 <h2>{{ req.question.text }}</h2>
@@ -12,20 +13,18 @@
 {% else %}
 <p class="alert">{% if action in ['run','ask'] %}{% if req.backend=='simulated' %}Simulated specialist invocation.{% else %}Genuine Codex specialist invocation.{% endif %} Approval covers one {{ req.role|human|lower }} run. Progression requires a separate decision.{% else %}Approve this local operation only.{% endif %}</p>
 {% if action=='reconcile' %}
-<h2>Confirm repository state and resume planning</h2>
 <p>This confirmation records the inspected repository state for fresh planning. It does not repair source or accept the engineering result. Independent review and new invocation approvals remain required.</p>
 {% if req.owner_input_changes == [] %}<p>No repository changes observed since the last stopped observation.</p>{% else %}<p>Attribution: {{ req.attribution }}</p>{% endif %}
 <h3>Observed changes since the last stopped observation</h3>
 {% if req.owner_input_changes %}<ul>{% for change in req.owner_input_changes %}<li>{{ change.path }} · {{ change.kind }}</li>{% endfor %}</ul>{% elif req.owner_input_changes is none %}<p>Unknown. The available evidence does not establish authorship.</p>{% else %}<p>None observed.</p>{% endif %}
 <h3>Cumulative repository changes</h3>
 {% if req.cumulative_changes %}<ul>{% for change in req.cumulative_changes %}<li>{{ change.path }} · {{ change.kind }}</li>{% endfor %}</ul>{% else %}<p>No cumulative repository changes observed.</p>{% endif %}
-{% elif action in ['run','ask'] %}<h2>{{ 'Commission a read-only hygiene assessment' if req.purpose=='hygiene' and req.stage=='independent-review' else outcomes.get(req.stage, req.stage|human) }}</h2>
-{% elif action=='recover-response' %}<h2>Recover the current engineering stage</h2><p>{{ req.effect }}</p><p>Failed run {{ req.run }} · stage {{ req.stage|human }} · {{ req.outcome.controller|human }} · {{ req.outcome.transport|human }}. Process termination and unchanged repository verified.</p><p>Process baseline: <code>{{ req.previous_process }}</code> → <code>{{ req.current_process }}</code></p>
-{% elif action=='skip-plan-review' %}<h2>Accept plan and skip independent plan review</h2><p>Independent plan review is recommended.</p><p>{{ req.effect }}</p><p>Plan: {{ req.plan.path }}</p><p>Scope: {{ (req.scope + req.scope_roots)|join(', ') }}</p><p>Validation: {{ req.commands|join('; ') or 'No maintained commands proposed' }}</p><p>Historical findings remain recorded.</p>
-{% elif action=='skip-review' %}<h2>Accept following Manager review</h2><p>{{ req.effect }}</p><p>Gate: {{ req.stage|human }}. Independent review is recommended.</p><ul>{% for name, rec in req.artifacts.items() %}<li>{{ name }} · {{ rec.path }} · SHA-256 {{ rec.sha256 }}</li>{% endfor %}</ul>
-{% elif action=='prepare-git' %}<h2>Review Git preparation</h2><p>Authorize local branch preparation only; specialist execution requires separate approval.</p><p>{{ 'Initialise Git on' if req.repository.git_initialised is defined and not req.repository.git_initialised else 'Use' }} <code>{{ req.branch }}</code>. Working files and staged changes are preserved.</p>
-{% elif action=='commit' %}<h2>Commit accepted work locally</h2><p>Branch <code>{{ req.branch }}</code> · {{ req.message }}</p><p>Commit author {{ req.author.name ~ ' <' ~ req.author.email ~ '>' if req.author else 'from repository configuration' }}</p><ul>{% for path in req.paths %}<li><code>{{ path }}</code></li>{% endfor %}</ul><p>Publication and deployment require separate authority.</p>
-{% elif action=='confirm-git-state' %}<h2>Confirm the inspected Git state</h2><p>Branch <code>{{ req.branch or 'not initialised' }}</code> · {{ req.repository.head or 'No commit' }}. This decision records the observed state for the pending operation.</p>{% endif %}
+{% elif action=='recover-response' %}<p>{{ req.effect }}</p><p>Failed run {{ req.run }} · stage {{ req.stage|human }} · {{ req.outcome.controller|human }} · {{ req.outcome.transport|human }}. Process termination and unchanged repository verified.</p><p>Process baseline: <code>{{ req.previous_process }}</code> → <code>{{ req.current_process }}</code></p>
+{% elif action=='skip-plan-review' %}<p>Independent plan review is recommended.</p><p>{{ req.effect }}</p><p>Plan: {{ req.plan.path }}</p><p>Scope: {{ (req.scope + req.scope_roots)|join(', ') }}</p><p>Validation: {{ req.commands|join('; ') or 'No maintained commands proposed' }}</p><p>Historical findings remain recorded.</p>
+{% elif action=='skip-review' %}<p>{{ req.effect }}</p><p>Gate: {{ req.stage|human }}. Independent review is recommended.</p><ul>{% for name, rec in req.artifacts.items() %}<li>{{ name }} · {{ rec.path }} · SHA-256 {{ rec.sha256 }}</li>{% endfor %}</ul>
+{% elif action=='prepare-git' %}<p>Authorize local branch preparation only; specialist execution requires separate approval.</p><p>{{ 'Initialise Git on' if req.repository.git_initialised is defined and not req.repository.git_initialised else 'Use' }} <code>{{ req.branch }}</code>. Working files and staged changes are preserved.</p>
+{% elif action=='commit' %}<p>Branch <code>{{ req.branch }}</code> · {{ req.message }}</p><p>Commit author {{ req.author.name ~ ' <' ~ req.author.email ~ '>' if req.author else 'from repository configuration' }}</p><ul>{% for path in req.paths %}<li><code>{{ path }}</code></li>{% endfor %}</ul><p>Publication and deployment require separate authority.</p>
+{% elif action=='confirm-git-state' %}<p>Branch <code>{{ req.branch or 'not initialised' }}</code> · {{ req.repository.head or 'No commit' }}. This decision records the observed state for the pending operation.</p>{% endif %}
 <dl>
 <dt>Target repository</dt><dd>{{ req.repository.root if action=='reconcile' else req.repo or 'Context only' }}</dd>
 {% if action in ['run','ask'] %}
@@ -33,8 +32,6 @@
 <dt>Question</dt><dd>{{ req.question.text }}</dd>
 {% if req.question.document %}<dt>Document revision</dt><dd>{{ req.question.document }} · {{ req.question.anchor }}</dd>{% endif %}
 <dt>Effect</dt><dd>Read-only explanation. The response is saved with the activity.</dd>
-{% else %}
-<dt>{{ 'Engineering' if req.activity[1]=='engineering' else 'Activity' }} objective</dt><dd><article class="markdown">{{ req.objective|markdown }}</article></dd>
 {% endif %}
 {% set supplied = req.input_documents + (req.direction | selectattr('documents', 'defined') | map(attribute='documents') | sum(start=[])) %}
 {% if supplied %}<dt>Supplied documents</dt><dd>{% for document in supplied %}<p>{{ document.name }}{% if document.activity %} · source {{ document.activity }} · {{ document.path }} · SHA-256 {{ document.sha256 }}{% endif %}{% for notice in document.notices %}<small>{{ notice }}</small>{% endfor %}</p>{% endfor %}</dd>{% endif %}
@@ -61,6 +58,16 @@
 </dl>
 {% endif %}
 {% if req.manager_instructions %}<h3>Invocation-specific Manager instructions</h3><article class="markdown">{{ req.manager_instructions|markdown }}</article>{% endif %}
+{% if executable %}
+<form class="approval-decision" aria-label="Authorise proposed action" action="{{ url }}/approve" method="post" data-loading="{{ 'Starting invocation…' if action=='run' else 'Recording decision…' }}">{{ csrf_field(csrf) }}<input type="hidden" name="ticket" value="{{ token }}">
+{% if action in ['reconcile','recover-response','skip-plan-review','skip-review'] %}<label>Manager decision rationale<textarea name="reason" required></textarea></label>{% endif %}
+{% if action=='ask' %}<button class="primary" name="approval" value="APPROVE">Approve one explanation</button>
+{% else %}<label>Type APPROVE to authorise this action<input name="approval" autocomplete="off" required pattern="APPROVE"></label>
+<button class="primary">{{ {'recover-response':'Authorise recovery of current stage','skip-plan-review':'Accept plan and skip independent review','skip-review':'Accept following Manager review','transfer':'Authorise selected document delivery','reconcile':'Confirm repository state and resume planning','prepare-git':'Authorise local Git preparation','commit':'Authorise local commit','confirm-git-state':'Confirm Git state'}.get(action, 'Approve and run once') }}</button>{% endif %}
+<a class="button" href="{{ url }}">Cancel</a>
+</form>
+{% else %}<p role="alert">{{ decision_readiness.next_action }} Review execution readiness and obtain a new preview when its requirements are met.</p>{% endif %}
+{% if action=='run' %}<details class="approval-context"><summary>{{ 'Engineering' if req.activity[1]=='engineering' else 'Activity' }} objective · requirements</summary><article class="markdown">{{ req.objective|markdown }}</article></details>{% endif %}
 {% if action=='run' %}<details class="panel"><summary>Amend proposed invocation</summary>
 <p>Changes regenerate this proposal and its approval digest. Material requirements or scope changes use Revise requirements in the activity.</p>
 <form method="post" action="{{ url }}/preview">{{ csrf_field(csrf) }}<input type="hidden" name="action" value="run"><input type="hidden" name="provider" value="{{ 'simulated' if req.backend=='simulated' else 'codex' }}">
@@ -76,17 +83,8 @@
 {{ document_picker('Additional supporting context') }}
 <p><a href="{{ url }}">Select existing project documents or revise requirements in the activity</a></p>
 <button class="primary">Regenerate proposed action</button></form></details>{% endif %}
-{% if req.direction %}<h3>Current Manager direction</h3>{% for item in req.direction if item.kind!='future' %}<p><strong>{{ item.kind|human }}</strong> · {{ item.at|when }}</p><article class="markdown">{{ item.text|markdown }}</article>{% if item.document_text %}<article class="markdown">{{ item.document_text|markdown }}</article>{% endif %}{% if item.documents %}{% for document in item.documents %}<p>{{ document.name }}</p><article class="markdown">{{ document.text|default('')|markdown }}</article>{% endfor %}{% endif %}{% endfor %}{% endif %}
+{% if req.direction %}<details class="approval-context"><summary>Current Manager direction</summary>{% for item in req.direction if item.kind!='future' %}<p><strong>{{ item.kind|human }}</strong> · {{ item.at|when }}</p><article class="markdown">{{ item.text|markdown }}</article>{% if item.document_text %}<article class="markdown">{{ item.document_text|markdown }}</article>{% endif %}{% if item.documents %}{% for document in item.documents %}<p>{{ document.name }}</p><article class="markdown">{{ document.text|default('')|markdown }}</article>{% endfor %}{% endif %}{% endfor %}</details>{% endif %}
 {% if action in ['run','ask'] %}<details><summary>Model and execution settings</summary><p>{{ req.model }} · {{ req.selection.provenance.model|provenance_label }}. Reasoning {{ req.reasoning }} · {{ req.selection.provenance.reasoning|provenance_label }}.</p></details>{% endif %}
 <details><summary>Exact approval inputs · technical details</summary><p>Request digest: <code>{{ binding }}</code></p><pre>{{ req|tojson(indent=2) }}</pre></details>
-{% if executable %}
-<form action="{{ url }}/approve" method="post" data-loading="{{ 'Starting invocation…' if action=='run' else 'Recording decision…' }}">{{ csrf_field(csrf) }}<input type="hidden" name="ticket" value="{{ token }}">
-{% if action in ['reconcile','recover-response','skip-plan-review','skip-review'] %}<label>Manager decision rationale<textarea name="reason" required></textarea></label>{% endif %}
-{% if action=='ask' %}<button class="primary" name="approval" value="APPROVE">Approve one explanation</button>
-{% else %}<label>Type APPROVE to authorise this action<input name="approval" autocomplete="off" required pattern="APPROVE"></label>
-<button class="primary">{{ {'recover-response':'Authorise recovery of current stage','skip-plan-review':'Accept plan and skip independent review','skip-review':'Accept following Manager review','transfer':'Authorise selected document delivery','reconcile':'Confirm repository state and resume planning','prepare-git':'Authorise local Git preparation','commit':'Authorise local commit','confirm-git-state':'Confirm Git state'}.get(action, 'Approve and run once') }}</button>{% endif %}
-<a class="button" href="{{ url }}">Cancel</a>
-</form>
-{% else %}<p role="alert">{{ decision_readiness.next_action }} Review execution readiness and obtain a new preview when its requirements are met.</p>{% endif %}
 </div></div>
 {% endblock %}

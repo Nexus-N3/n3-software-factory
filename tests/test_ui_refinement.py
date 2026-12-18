@@ -537,7 +537,9 @@ def test_approval_layout_markdown_and_readable_provenance(setup):
     html = call_ui(app, 'preview', {'reasoning':'high'}, **params).body.decode()
     primary = html.split('<details>')[0]
     assert 'class="approval-page"' in primary
-    assert '<article class="markdown"><h1>' in primary
+    assert '<h1>Assess the project and plan the work</h1>' in primary
+    assert '<details class="approval-context"><summary>Engineering objective · requirements</summary><article class="markdown"><h1>' in html
+    assert html.index('class="approval-decision"') < html.index('class="approval-context"')
     details = html.split('<summary>Model and execution settings</summary>')[1].split('</details>')[0]
     assert 'Factory default' in details and 'This invocation' in details
     assert "{'model':" not in primary and 'Request digest' not in primary
@@ -669,3 +671,31 @@ def test_action_lock_feedback_has_known_operation_and_manual_return(setup):
     html = asyncio.run(handler(request, failure.value)).body.decode()
     assert 'Current UI invocation: demo / engineering / greeting' in html
     assert (h.activity_dir(*key)/'state.json').read_bytes() == before
+
+
+@pytest.mark.parametrize('kind, heading', [
+    ('engineering', 'Commission independent plan review'),
+    ('documentation', 'Commission documentation drafting'),
+    ('operational-guidance', 'Commission an operational guide'),
+])
+def test_specific_approval_heading_preserves_inputs_and_state(setup, backend, kind, heading):
+    from conftest import call_ui, advance
+    from engineering_harness.web import create_app
+    h, _, key = setup
+    if kind == 'engineering':
+        advance(h, key, backend, 1)
+    else:
+        key = ('demo', kind, 'ui-hierarchy')
+        h.create(*key, ROOT / 'examples/requirements.md')
+    root, _ = h.state(*key)
+    before = (root / 'state.json').read_bytes()
+    bound = h.preview(*key, backend)['digest']
+    html = call_ui(create_app(h.home, ROOT), 'preview', {'provider': 'simulated'},
+                   **dict(zip(('project', 'kind', 'activity'), key))).body.decode()
+    assert f'<h1>{heading}</h1>' in html
+    assert 'Review proposed action' not in html
+    assert 'pattern="APPROVE"' in html and 'Approve and run once' in html
+    assert 'Actual repository authority' in html and 'Exact approval inputs' in html
+    assert '<details class="approval-context">' in html
+    assert (root / 'state.json').read_bytes() == before
+    assert h.preview(*key, backend)['digest'] == bound

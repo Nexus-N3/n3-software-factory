@@ -7,10 +7,10 @@
 <div class="eyebrow"><a href="/">Projects</a> / <a href="/projects/{{ s.project }}">{{ s.project }}</a> / {{ 'Codebase hygiene review' if hygiene else kinds[s.kind] }}</div>
 <div class="heading"><div><h1>{{ s.display_name|default(s.id, true) }}</h1><p>{{ s.message }}</p></div><div><span class="mode" data-provider-mode>LOCAL · {{ 'CODEX' if selected_provider|default('simulated')=='codex' else 'SIMULATED' }}</span> {{ badge(view.status, view.label) }}</div></div>
 {% if view.notice %}<p class="alert">{{ view.notice }}</p>{% endif %}
-{% if s.status=='awaiting' and s.stage in outcomes %}<p><strong>Next decision</strong> · {{ 'Commission a read-only hygiene assessment' if hygiene and s.stage=='independent-review' else outcomes[s.stage] }}</p>{% endif %}
+{% if s.status=='awaiting' and s.stage in outcomes %}<p class="next-decision"><strong>Next decision</strong> {{ 'Commission a read-only hygiene assessment' if hygiene and s.stage=='independent-review' else outcomes[s.stage] }}</p>{% endif %}
 {% if worker_error %}<p class="alert" role="alert">{{ worker_error }}</p>{% endif %}
 {% if running and s.status!='running' %}<span data-refresh="true"></span>{% endif %}
-{% if running or s.status=='running' %}<section class="panel" aria-label="Invocation startup" role="status"><h2 data-primary-execution>{{ 'Preparing authorized invocation' if s.status!='running' or progress.status=='starting' else 'Cancellation requested · termination pending' if progress.cancellation_requested else 'Authorized invocation in progress' }}</h2><p>{{ startup.model if s.status!='running' else progress.requested_model }} / {{ startup.reasoning if s.status!='running' else progress.requested_reasoning }} · {{ startup.role|default(s.stage)|human }}. Specialist process startup is confirmed by native execution events. No next stage launches automatically.</p></section>{% endif %}
+{% if running or s.status=='running' %}<section class="panel execution-summary info" aria-label="Invocation startup" role="status"><h2 data-primary-execution>{{ 'Preparing authorized invocation' if s.status!='running' or progress.status=='starting' else 'Cancellation requested · termination pending' if progress.cancellation_requested else 'Authorized invocation in progress' }}</h2><p>{{ startup.model if s.status!='running' else progress.requested_model }} / {{ startup.reasoning if s.status!='running' else progress.requested_reasoning }} · {{ startup.role|default(s.stage)|human }}. Specialist process startup is confirmed by native execution events. No next stage launches automatically.</p></section>{% endif %}
 <ol class="progress" aria-label="Workflow stages">{% for step in s|workflow_progress(running) %}<li data-stage="{{ step.id }}" class="{{ step.state }}{% if step.current %} current{% endif %}"{% if step.current %} aria-current="step"{% endif %}>{{ step.title }}<small>{{ step.detail }}</small></li>{% endfor %}</ol>
 {% set can_configure = not running and s.status=='awaiting' and not (s.stage in ['correction','doc-revision'] and not correction_selected) %}
 <div class="action-bar{% if can_configure %} has-invocation{% endif %}">
@@ -124,7 +124,7 @@
 <label>Reason and review evidence<textarea name="reason" required></textarea></label><button>Save validation selection</button></form>{% endif %}
 </details>{% endif %}
 {% if progress.run %}
-{% if s.status=='running' %}<section class="panel" aria-label="Execution monitoring">{% else %}<details class="panel"><summary>Latest execution · {{ progress.status|human }}</summary>{% endif %}
+{% if s.status=='running' %}<section class="panel" aria-label="Execution monitoring">{% else %}<details class="panel execution-summary"><summary>Latest execution · {{ badge(progress.status, progress.status|human) }}</summary>{% endif %}
 <h2>Execution · {{ progress.stage|human }}</h2><p>{{ progress.provider|provider_label }}</p>
 <div {% if s.status=='running' %}data-progress="{{ url }}/progress"{% endif %} aria-live="polite">{{ execution_metrics(progress) }}</div>
 {% if progress.cancellation_supported %}<form method="post" action="{{ url }}/cancel">{{ csrf_field(csrf) }}<input type="hidden" name="run" value="{{ progress.run }}"><button>Request cancellation</button><small>A request does not confirm process termination.</small></form>{% endif %}

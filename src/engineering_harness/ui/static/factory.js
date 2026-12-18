@@ -100,6 +100,21 @@ for (const close of document.querySelectorAll('[data-close]')) {
 for (const trigger of document.querySelectorAll('[data-expand]')) {
   trigger.addEventListener('click', () => { document.getElementById(trigger.dataset.expand).open = true; });
 }
+// Keep native summary mouse/keyboard toggling; dismiss only transient popovers.
+for (const popover of document.querySelectorAll('.more-actions, .invocation-config')) {
+  document.addEventListener('click', event => {
+    if (!popover.open) return;
+    if (!popover.contains(event.target) || event.target.closest('.menu button, .menu a')) {
+      popover.open = false;
+    }
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || !popover.open) return;
+    event.preventDefault();
+    popover.open = false;
+    popover.querySelector('summary').focus();
+  });
+}
 const tabs = [...document.querySelectorAll('[data-tab]')];
 function selectTab(tab) {
   for (const other of tabs) {
